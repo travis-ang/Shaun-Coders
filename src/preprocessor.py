@@ -1,5 +1,6 @@
 """
-preprocessor.py — Handles feature engineering, encoding, and missing value imputation.
+preprocessor.py — Fits on train, transforms both train and test.
+month_idx is kept as a feature so LightGBM learns temporal patterns.
 """
 
 import numpy as np
@@ -10,7 +11,7 @@ from sklearn.preprocessing import LabelEncoder
 class Preprocessor:
     TARGET    = "ChurnStatus"
     ID_COL    = "CustomerID"
-    DROP_COLS = ["CustomerID", "ChurnStatus", "Month"]
+    DROP_COLS = ["CustomerID", "ChurnStatus", "Month", "__is_test__"]
 
     def __init__(self):
         self.encoders     = {}
@@ -25,9 +26,9 @@ class Preprocessor:
 
         y_train = (train_df[self.TARGET].str.strip().str.lower() == "yes").astype(int).values
 
+        # Fit on train only, transform both
         X_train = self._impute(X_train, fit=True)
         X_test  = self._impute(X_test,  fit=False)
-
         X_train = self._encode(X_train, fit=True)
         X_test  = self._encode(X_test,  fit=False)
 
@@ -47,7 +48,7 @@ class Preprocessor:
         return df
 
     def _encode(self, df: pd.DataFrame, fit: bool):
-        cat_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+        cat_cols = df.select_dtypes(include=["object", "category"]).columns
         for col in cat_cols:
             if fit:
                 le = LabelEncoder()

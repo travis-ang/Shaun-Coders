@@ -1,6 +1,15 @@
 """
 main.py — NAISC Singtel 2026: Adaptive Drift Intelligence Challenge
-Entry point that orchestrates the full pipeline.
+
+Pipeline:
+  1. Load train + test
+  2. Combine into one dataframe
+  3. Detect drift (train vs test + temporal within train)
+  4. Mitigate drift on the combined dataframe
+  5. Split back into train and test
+  6. Preprocess (fit on train, transform both)
+  7. Train LightGBM with sample weights
+  8. Evaluate + save outputs
 
 Usage:
     python ./src/main.py --train_data_filepath <path> --test_data_filepath <path>
@@ -21,9 +30,9 @@ warnings.filterwarnings("ignore")
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="NAISC 2026 Drift Pipeline")
-    parser.add_argument("--train_data_filepath", required=True, help="Path to training CSV")
-    parser.add_argument("--test_data_filepath",  required=True, help="Path to test CSV")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--train_data_filepath", required=True)
+    parser.add_argument("--test_data_filepath",  required=True)
     return parser.parse_args()
 
 
@@ -31,54 +40,74 @@ def main():
     args     = parse_args()
     reporter = Reporter()
 
-    # ── 1. Load data ───────────────────────────────────────────────────────────
+    # ── 1. Load ────────────────────────────────────────────────────────────────
     print("\n📂 Loading data...")
     loader            = DataLoader(args.train_data_filepath, args.test_data_filepath)
     train_df, test_df = loader.load()
     test_ids          = loader.test_ids
 
-    # ── 2. Drift detection + mitigation ───────────────────────────────────────
+    # ── 2. Combine ─────────────────────────────────────────────────────────────
+    print("\n🔗 Combining train + test...")
+    combined = loader.combine()
+
+    # ── 3. Detect drift ────────────────────────────────────────────────────────
     print("\n🔍 Detecting drift...")
     drift_start = time.time()
+    detector    = DriftDetector(alpha=0.05)
 
-    detector     = DriftDetector(alpha=0.05)
-    drift_report = detector.detect(train_df, test_df, ignore_cols=DataLoader.DROP_COLS)
+    drift_report    = detector.detect(train_df, test_df, ignore_cols=DataLoader.DROP_COLS)
+    temporal_report = detector.detect_temporal(train_df, ignore_cols=DataLoader.DROP_COLS)
 
-    print("🛠️  Mitigating drift...")
-    mitigator                         = DriftMitigator()
-    train_df_mitigated, sample_weights = mitigator.mitigate(train_df, test_df, drift_report)
+    print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
+    print(f"   Intra-train temporal  : {len(detector.temporal_drifted_columns)} features")
+
+    # ── 4. Mitigate on combined ────────────────────────────────────────────────
+    print("🛠️  Mitigating drift on combined dataset...")
+    mitigator = DriftMitigator(temporal_decay=2.0)
+    combined_corrected, sample_weights = mitigator.mitigate(
+        combined,
+        drift_report=drift_report,
+        temporal_report=temporal_report,
+    )
 
     drift_elapsed = time.time() - drift_start
 
-    # ── 3. Print drift summary + runtime ──────────────────────────────────────
-    reporter.print_drift_summary(drift_report, mitigator.mitigation_log)
+    reporter.print_drift_summary(drift_report, temporal_report, mitigator.mitigation_log)
     reporter.print_runtime(drift_elapsed)
 
-    # ── 4. Preprocess ─────────────────────────────────────────────────────────
+    # ── 5. Split back ──────────────────────────────────────────────────────────
+    print("✂️  Splitting back into train and test...")
+    train_corrected, test_corrected = loader.split(combined_corrected)
+
+    # Extract only the train sample weights (test rows not used in training)
+    is_train_mask = (combined["__is_test__"] == 0).values
+    train_weights = sample_weights[is_train_mask]
+
+    print(f"   Train corrected : {train_corrected.shape}")
+    print(f"   Test corrected  : {test_corrected.shape}")
+
+    # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
-    preprocessor          = Preprocessor()
-    X_train, y_train, X_test = preprocessor.fit_transform(train_df_mitigated, test_df)
+    preprocessor             = Preprocessor()
+    X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
 
-    # ── 5. Train ───────────────────────────────────────────────────────────────
-    print("🚀 Training LightGBM...")
+    # ── 7. Train ───────────────────────────────────────────────────────────────
+    print("🚀 Training LightGBM with drift-corrected sample weights...")
     trainer = Trainer()
-    trainer.train(X_train, y_train, sample_weights=sample_weights)
+    trainer.train(X_train, y_train, sample_weights=train_weights)
 
-    # ── 6. Predict + evaluate ─────────────────────────────────────────────────
+    # ── 8. Evaluate ────────────────────────────────────────────────────────────
     test_probs = trainer.predict_proba(X_test)
 
-    # Evaluate on test set if labels are available
-    if DataLoader.TARGET in test_df.columns:
-        import numpy as np
-        y_test = (test_df[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
-        trainer.evaluate_test(X_test, y_test)
-        auprc_test = trainer.auprc_test
+    if DataLoader.TARGET in test_corrected.columns:
+        y_test     = (test_corrected[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
+        auprc_test = trainer.evaluate_test(X_test, y_test)
     else:
-        auprc_test = trainer.auprc_train  # fallback
+        auprc_test = trainer.auprc_train
 
     reporter.print_performance(trainer.auprc_train, auprc_test)
 
-    # ── 7. Save outputs ───────────────────────────────────────────────────────
+    # ── 9. Save outputs ────────────────────────────────────────────────────────
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 

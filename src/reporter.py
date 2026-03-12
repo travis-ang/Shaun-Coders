@@ -1,54 +1,67 @@
 """
-reporter.py — Handles all console output and saving prediction.csv.
+reporter.py — Console output and prediction CSV saving.
 """
 
 import pandas as pd
 
-
-DIVIDER = "=" * 62
+DIVIDER = "=" * 65
 
 
 class Reporter:
-    def print_drift_summary(self, drift_report: dict, mitigation_log: dict):
-        drifted = {col: info for col, info in drift_report.items() if info["drift"]}
+
+    def print_drift_summary(self, drift_report, temporal_report, mitigation_log):
+        drifted          = {c: i for c, i in drift_report.items()    if i["drift"]}
+        temporal_drifted = {c: i for c, i in temporal_report.items() if i["drift"]}
 
         print(f"\n{DIVIDER}")
-        print("       DATA DRIFT DETECTION & MITIGATION SUMMARY")
+        print("        DATA DRIFT DETECTION & MITIGATION SUMMARY")
         print(DIVIDER)
 
+        # Train vs Test
+        print(f"\n  📊 Train vs Test Drift  ({len(drifted)} / {len(drift_report)} features drifted)")
         if not drifted:
-            print("\n  ✅ No drift detected across all features.\n")
+            print("     ✅ No drift detected.")
         else:
-            print(f"\n  ⚠️  Drift detected in {len(drifted)} / {len(drift_report)} feature(s):\n")
-            print(f"  {'Column':<35} {'Type':<28} {'p-value':<10} Mitigation")
-            print(f"  {'-'*35} {'-'*28} {'-'*10} {'-'*28}")
+            print(f"\n  {'Column':<38} {'Type':<22} {'p-value'}")
+            print(f"  {'-'*38} {'-'*22} {'-'*10}")
             for col, info in drifted.items():
-                mitigation = mitigation_log.get(col, "reweighted")
-                print(f"  {col:<35} {info['type']:<28} {info['p_value']:<10} {mitigation}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']}")
 
-        print(f"\n  Total features checked : {len(drift_report)}")
-        print(f"  Features with drift    : {len(drifted)}")
-        print(DIVIDER)
+        # Temporal drift
+        print(f"\n  📅 Intra-Train Temporal Drift  ({len(temporal_drifted)} / {len(temporal_report)} features drifted)")
+        if not temporal_drifted:
+            print("     ✅ No temporal drift detected within training data.")
+        else:
+            print(f"\n  {'Column':<38} {'Type':<22} {'p-value'}")
+            print(f"  {'-'*38} {'-'*22} {'-'*10}")
+            for col, info in temporal_drifted.items():
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']}")
+
+        # Mitigation
+        print(f"\n  🛠️  Mitigation Applied:")
+        for col, method in mitigation_log.items():
+            print(f"     {col:<38} {method}")
+
+        print(f"\n{DIVIDER}")
 
     def print_runtime(self, elapsed: float):
         print(f"\n{DIVIDER}")
-        print("                        RUNTIME")
+        print("                          RUNTIME")
         print(DIVIDER)
         print(f"  Drift detection & mitigation : {elapsed:.2f} seconds")
         print(DIVIDER)
 
     def print_performance(self, auprc_train: float, auprc_test: float):
         print(f"\n{DIVIDER}")
-        print("                   MODEL PERFORMANCE")
+        print("                    MODEL PERFORMANCE")
         print(DIVIDER)
         print(f"  AU-PRC on training set : {auprc_train:.4f}")
         print(f"  AU-PRC on test set     : {auprc_test:.4f}")
         print(DIVIDER + "\n")
 
     def save_predictions(self, test_ids, probabilities, path: str = "prediction.csv"):
-        df = pd.DataFrame({
+        pd.DataFrame({
             "CustomerID":        test_ids,
             "probability_score": probabilities,
-        })
-        df.to_csv(path, index=False)
+        }).to_csv(path, index=False)
         print(f"📄 Predictions saved to {path}")
