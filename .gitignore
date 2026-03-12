@@ -4,3 +4,4 @@ __pycache__/
 *.joblib
 public_data/
 venv
+naisc-venv

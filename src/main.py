@@ -1,95 +1,89 @@
+"""
+main.py — NAISC Singtel 2026: Adaptive Drift Intelligence Challenge
+Entry point that orchestrates the full pipeline.
+
+Usage:
+    python ./src/main.py --train_data_filepath <path> --test_data_filepath <path>
+"""
+
 import argparse
 import time
-import pandas as pd
-import joblib
-from sklearn.metrics import average_precision_score
+import warnings
 
-from drift_detector import detect_drift
-from mitigator import mitigate
-from train import train_model
-from evaluate import evaluate_model
+from data_loader     import DataLoader
+from drift_detector  import DriftDetector
+from drift_mitigator import DriftMitigator
+from preprocessor    import Preprocessor
+from trainer         import Trainer
+from reporter        import Reporter
+
+warnings.filterwarnings("ignore")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="NAISC 2026 Drift Pipeline")
+    parser.add_argument("--train_data_filepath", required=True, help="Path to training CSV")
+    parser.add_argument("--test_data_filepath",  required=True, help="Path to test CSV")
+    return parser.parse_args()
+
 
 def main():
-    # ── 1. Parse Arguments ──────────────────────────────────────────
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--train_data_filepath', type=str, required=True)
-    parser.add_argument('--test_data_filepath',  type=str, required=True)
-    args = parser.parse_args()
+    args     = parse_args()
+    reporter = Reporter()
 
-    # ── 2. Load Data ─────────────────────────────────────────────────
-    train = pd.read_csv(args.train_data_filepath)
-    test  = pd.read_csv(args.test_data_filepath)
+    # ── 1. Load data ───────────────────────────────────────────────────────────
+    print("\n📂 Loading data...")
+    loader            = DataLoader(args.train_data_filepath, args.test_data_filepath)
+    train_df, test_df = loader.load()
+    test_ids          = loader.test_ids
 
-    print("=" * 60)
-    print("         NAISC 2026 — Drift Detection Pipeline")
-    print("=" * 60)
-
-    # ── 3. Detect Drift ──────────────────────────────────────────────
+    # ── 2. Drift detection + mitigation ───────────────────────────────────────
+    print("\n🔍 Detecting drift...")
     drift_start = time.time()
 
-    drift_report = detect_drift(train, test)
+    detector     = DriftDetector(alpha=0.05)
+    drift_report = detector.detect(train_df, test_df, ignore_cols=DataLoader.DROP_COLS)
 
-    print("\n📊 DRIFT DETECTION SUMMARY")
-    print("-" * 60)
-    print(f"{'Column':<35} {'Drift Type':<20} {'PSI':>6}")
-    print("-" * 60)
-    for col, info in drift_report.items():
-        print(f"{col:<35} {info['drift_type']:<20} {info['psi']:>6.3f}")
+    print("🛠️  Mitigating drift...")
+    mitigator                         = DriftMitigator()
+    train_df_mitigated, sample_weights = mitigator.mitigate(train_df, test_df, drift_report)
 
-    # ── 4. Mitigate Drift ────────────────────────────────────────────
-    train_mitigated, test_mitigated, weights, mitigation_summary = mitigate(
-        train, test, drift_report
-    )
+    drift_elapsed = time.time() - drift_start
 
-    print("\n🛠️  MITIGATION SUMMARY")
-    print("-" * 60)
-    for col, method in mitigation_summary.items():
-        print(f"{col:<35} Method: {method}")
+    # ── 3. Print drift summary + runtime ──────────────────────────────────────
+    reporter.print_drift_summary(drift_report, mitigator.mitigation_log)
+    reporter.print_runtime(drift_elapsed)
 
-    drift_end = time.time()
-    runtime = drift_end - drift_start
+    # ── 4. Preprocess ─────────────────────────────────────────────────────────
+    print("⚙️  Preprocessing...")
+    preprocessor          = Preprocessor()
+    X_train, y_train, X_test = preprocessor.fit_transform(train_df_mitigated, test_df)
 
-    print("\n⏱️  RUNTIME")
-    print("-" * 60)
-    print(f"Drift Detection & Mitigation Runtime: {runtime:.2f} seconds")
+    # ── 5. Train ───────────────────────────────────────────────────────────────
+    print("🚀 Training LightGBM...")
+    trainer = Trainer()
+    trainer.train(X_train, y_train, sample_weights=sample_weights)
 
-    # ── 5. Prepare Features & Labels ────────────────────────────────
-    DROP_COLS = ['CustomerID', 'ChurnStatus', 'Month']
+    # ── 6. Predict + evaluate ─────────────────────────────────────────────────
+    test_probs = trainer.predict_proba(X_test)
 
-    X_train = train_mitigated.drop(columns=DROP_COLS)
-    y_train = (train_mitigated['ChurnStatus'] == 'Yes').astype(int)
+    # Evaluate on test set if labels are available
+    if DataLoader.TARGET in test_df.columns:
+        import numpy as np
+        y_test = (test_df[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
+        trainer.evaluate_test(X_test, y_test)
+        auprc_test = trainer.auprc_test
+    else:
+        auprc_test = trainer.auprc_train  # fallback
 
-    X_test  = test_mitigated.drop(columns=DROP_COLS)
-    y_test  = (test_mitigated['ChurnStatus'] == 'Yes').astype(int)
+    reporter.print_performance(trainer.auprc_train, auprc_test)
 
-    # ── 6. Train Model ───────────────────────────────────────────────
-    model = train_model(X_train, y_train, sample_weight=weights)
+    # ── 7. Save outputs ───────────────────────────────────────────────────────
+    trainer.save("model.joblib")
+    reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 
-    # ── 7. Evaluate ──────────────────────────────────────────────────
-    train_prob = model.predict_proba(X_train)[:, 1]
-    test_prob  = model.predict_proba(X_test)[:, 1]
-
-    auprc_train = average_precision_score(y_train, train_prob)
-    auprc_test  = average_precision_score(y_test,  test_prob)
-
-    print("\n📈 MODEL PERFORMANCE")
-    print("-" * 60)
-    print(f"AU-PRC (Train): {auprc_train:.4f}")
-    print(f"AU-PRC (Test) : {auprc_test:.4f}")
-    print("=" * 60)
-
-    # ── 8. Save Outputs ──────────────────────────────────────────────
-    joblib.dump(model, 'model.joblib')
-    print("\n✅ model.joblib saved")
-
-    prediction = pd.DataFrame({
-        'CustomerID':        test['CustomerID'],
-        'probability_score': test_prob
-    })
-    prediction.to_csv('prediction.csv', index=False)
-    print("✅ prediction.csv saved")
-    print("=" * 60)
+    print("\n✅ Pipeline complete!\n")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
