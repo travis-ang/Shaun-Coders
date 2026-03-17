@@ -110,10 +110,12 @@ class DriftDetector:
             adj_p     = self._bh_correct(raw_p)
             best_idx  = int(np.argmin(adj_p))
             min_adj_p = float(adj_p[best_idx])
+            max_psi   = round(float(max(r["psi"] for r in results)), 6)
 
             report[col] = {
                 "type":    results[best_idx]["type"],
                 "p_value": round(min_adj_p, 6),
+                "psi":     max_psi,
                 "drift":   min_adj_p < self.alpha,
             }
 
@@ -138,9 +140,28 @@ class DriftDetector:
 
     # ── Statistical tests ──────────────────────────────────────────────────────
 
+    def _compute_psi(self, a: pd.Series, b: pd.Series, bins: int = 10) -> float:
+        """PSI between reference (a) and current (b) distributions."""
+        if pd.api.types.is_numeric_dtype(a):
+            breakpoints       = np.linspace(a.min(), a.max(), bins + 1)
+            breakpoints[0]    = -np.inf
+            breakpoints[-1]   = np.inf
+            a_counts = np.histogram(a, bins=breakpoints)[0].astype(float)
+            b_counts = np.histogram(b, bins=breakpoints)[0].astype(float)
+        else:
+            cats     = list(set(a.unique()) | set(b.unique()))
+            a_vc     = a.value_counts()
+            b_vc     = b.value_counts()
+            a_counts = np.array([a_vc.get(c, 0) for c in cats], dtype=float)
+            b_counts = np.array([b_vc.get(c, 0) for c in cats], dtype=float)
+
+        a_pct = np.where(a_counts == 0, 1e-8, a_counts / a_counts.sum())
+        b_pct = np.where(b_counts == 0, 1e-8, b_counts / b_counts.sum())
+        return round(float(np.sum((b_pct - a_pct) * np.log(b_pct / a_pct))), 6)
+
     def _ks_test(self, col, a, b, report):
         _, p = stats.ks_2samp(a, b)
-        report[col] = {"type": "numerical (KS)", "p_value": round(p, 6), "drift": p < self.alpha}
+        report[col] = {"type": "numerical (KS)", "p_value": round(p, 6), "psi": self._compute_psi(a, b), "drift": p < self.alpha}
 
     def _chi_square_test(self, col, a, b, report):
         cats     = set(a.unique()) | set(b.unique())
@@ -154,7 +175,7 @@ class DriftDetector:
         b_counts = np.maximum(b_counts, 1e-10)
 
         _, p = stats.chisquare(f_obs=a_counts, f_exp=b_counts)
-        report[col] = {"type": "categorical (Chi²)", "p_value": round(p, 6), "drift": p < self.alpha}
+        report[col] = {"type": "categorical (Chi²)", "p_value": round(p, 6), "psi": self._compute_psi(a, b), "drift": p < self.alpha}
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 

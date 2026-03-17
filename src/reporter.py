@@ -22,20 +22,20 @@ class Reporter:
         if not drifted:
             print("     ✅ No drift detected.")
         else:
-            print(f"\n  {'Column':<38} {'Type':<22} {'p-value'}")
-            print(f"  {'-'*38} {'-'*22} {'-'*10}")
+            print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
+            print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in drifted.items():
-                print(f"  {col:<38} {info['type']:<22} {info['p_value']}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
 
         # Temporal drift
         print(f"\n  📅 Intra-Train Temporal Drift  ({len(temporal_drifted)} / {len(temporal_report)} features drifted)")
         if not temporal_drifted:
             print("     ✅ No temporal drift detected within training data.")
         else:
-            print(f"\n  {'Column':<38} {'Type':<22} {'p-value'}")
-            print(f"  {'-'*38} {'-'*22} {'-'*10}")
+            print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
+            print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in temporal_drifted.items():
-                print(f"  {col:<38} {info['type']:<22} {info['p_value']}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
 
         # Mitigation
         print(f"\n  🛠️  Mitigation Applied:")
@@ -43,6 +43,13 @@ class Reporter:
             print(f"     {col:<38} {method}")
 
         print(f"\n{DIVIDER}")
+
+    def _psi_severity(self, psi: float) -> str:
+        if psi < 0.1:
+            return "low"
+        elif psi < 0.25:
+            return "moderate"
+        return "high"
 
     def print_runtime(self, elapsed: float):
         print(f"\n{DIVIDER}")
