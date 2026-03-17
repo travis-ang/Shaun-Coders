@@ -1,10 +1,13 @@
 """
 drift_detector.py — Detects drift on the COMBINED dataset.
 
-Three checks:
-  1. Train vs Test distribution drift   (KS / Chi-square)
-  2. Intra-train temporal drift         (early vs late months in train)
-  3. Adversarial drift detection        (can a classifier tell train from test?)
+Approach:
+  1. Combine train+test into a single chronological timeline (via month_idx).
+  2. Rolling month-by-month KS / Chi-square across ALL months → monthly_report.
+  3. Temporal report  — BH-corrected drift across consecutive train month pairs.
+  4. Drift report     — each test month vs full train baseline; BH-corrected.
+
+Output structure is identical to before so DriftMitigator needs no changes.
 """
 
 import numpy as np
@@ -14,51 +17,124 @@ from scipy import stats
 
 class DriftDetector:
     def __init__(self, alpha: float = 0.05):
-        self.alpha           = alpha
-        self.drift_report    = {}    # train vs test
-        self.temporal_report = {}    # early vs late within train
+        self.alpha            = alpha
+        self.drift_report     = {}   # test months vs train baseline
+        self.temporal_report  = {}   # rolling within train months
+        self.monthly_report   = {}   # detailed: (m_prev, m_curr) -> {col: result}
 
-    # ── 1. Train vs Test drift ─────────────────────────────────────────────────
+    # ── Main entry point ───────────────────────────────────────────────────────
 
-    def detect(self, train_df: pd.DataFrame, test_df: pd.DataFrame, ignore_cols: list):
-        shared = [
-            c for c in train_df.columns
-            if c not in ignore_cols + ["month_idx", "__is_test__"]
-            and c in test_df.columns
-        ]
-        for col in shared:
-            a = train_df[col].dropna()
-            b = test_df[col].dropna()
-            if pd.api.types.is_numeric_dtype(a):
-                self._ks_test(col, a, b, self.drift_report)
-            else:
-                self._chi_square_test(col, a, b, self.drift_report)
+    def detect(self, combined_df: pd.DataFrame, ignore_cols: list):
+        """
+        Takes the combined train+test dataframe (with month_idx and __is_test__).
+        Returns (drift_report, temporal_report).
+        """
+        if "month_idx" not in combined_df.columns:
+            return self.drift_report, self.temporal_report
 
-        return self.drift_report
-
-    # ── 2. Intra-train temporal drift ──────────────────────────────────────────
-
-    def detect_temporal(self, train_df: pd.DataFrame, ignore_cols: list):
-        if "month_idx" not in train_df.columns:
-            return self.temporal_report
-
-        mid    = train_df["month_idx"].median()
-        early  = train_df[train_df["month_idx"] <= mid]
-        late   = train_df[train_df["month_idx"] >  mid]
+        combined = combined_df.sort_values("month_idx").reset_index(drop=True)
+        months   = sorted(combined["month_idx"].unique())
 
         cols = [
-            c for c in train_df.columns
+            c for c in combined.columns
             if c not in ignore_cols + ["month_idx", "__is_test__"]
         ]
-        for col in cols:
-            a = early[col].dropna()
-            b = late[col].dropna()
-            if pd.api.types.is_numeric_dtype(a):
-                self._ks_test(col, a, b, self.temporal_report)
-            else:
-                self._chi_square_test(col, a, b, self.temporal_report)
 
-        return self.temporal_report
+        # Identify which months belong to train vs test
+        is_test_map  = combined.groupby("month_idx")["__is_test__"].max()
+        train_months = [m for m in months if is_test_map[m] == 0]
+        test_months  = [m for m in months if is_test_map[m] == 1]
+
+        train_df = combined[combined["__is_test__"] == 0]
+
+        # ── 1. Rolling pairwise across all consecutive months ─────────────────
+        for i in range(1, len(months)):
+            m_prev     = months[i - 1]
+            m_curr     = months[i]
+            prev_data  = combined[combined["month_idx"] == m_prev]
+            curr_data  = combined[combined["month_idx"] == m_curr]
+            pair_key   = (m_prev, m_curr)
+            self.monthly_report[pair_key] = {}
+
+            for col in cols:
+                a = prev_data[col].dropna()
+                b = curr_data[col].dropna()
+                if pd.api.types.is_numeric_dtype(a):
+                    self._ks_test(col, a, b, self.monthly_report[pair_key])
+                else:
+                    self._chi_square_test(col, a, b, self.monthly_report[pair_key])
+
+        # ── 2. Temporal report — worst drift across train month pairs ──────────
+        train_pairs = [
+            (months[i - 1], months[i])
+            for i in range(1, len(months))
+            if months[i - 1] in train_months and months[i] in train_months
+        ]
+        self._aggregate(train_pairs, self.temporal_report, self.monthly_report)
+
+        # ── 3. Drift report — each test month vs full train baseline ──────────
+        test_month_reports = {}
+        for m in test_months:
+            test_month_data = combined[combined["month_idx"] == m]
+            key = ("train_baseline", m)
+            test_month_reports[key] = {}
+            for col in cols:
+                a = train_df[col].dropna()
+                b = test_month_data[col].dropna()
+                if pd.api.types.is_numeric_dtype(a):
+                    self._ks_test(col, a, b, test_month_reports[key])
+                else:
+                    self._chi_square_test(col, a, b, test_month_reports[key])
+
+        self._aggregate(list(test_month_reports.keys()), self.drift_report, test_month_reports)
+
+        return self.drift_report, self.temporal_report
+
+    # ── Aggregation ───────────────────────────────────────────────────────────
+
+    def _aggregate(self, pairs, report, source):
+        """
+        For each column, collect p-values across all pairs, apply
+        Benjamini-Hochberg correction, then flag if the minimum
+        adjusted p-value < alpha.
+        """
+        col_results = {}
+        for pair in pairs:
+            if pair not in source:
+                continue
+            for col, result in source[pair].items():
+                col_results.setdefault(col, []).append(result)
+
+        for col, results in col_results.items():
+            raw_p     = np.array([r["p_value"] for r in results])
+            adj_p     = self._bh_correct(raw_p)
+            best_idx  = int(np.argmin(adj_p))
+            min_adj_p = float(adj_p[best_idx])
+
+            report[col] = {
+                "type":    results[best_idx]["type"],
+                "p_value": round(min_adj_p, 6),
+                "drift":   min_adj_p < self.alpha,
+            }
+
+    def _bh_correct(self, p_values: np.ndarray) -> np.ndarray:
+        """Benjamini-Hochberg adjusted p-values (controls false discovery rate)."""
+        m = len(p_values)
+        if m <= 1:
+            return p_values.copy()
+
+        order      = np.argsort(p_values)
+        ranks      = np.arange(1, m + 1)           # 1-based ranks after sorting
+        adj_sorted = p_values[order] * m / ranks   # BH adjustment
+        adj_sorted = np.minimum(adj_sorted, 1.0)
+
+        # Enforce monotonicity right-to-left so adjusted p-values don't decrease
+        for i in range(m - 2, -1, -1):
+            adj_sorted[i] = min(adj_sorted[i], adj_sorted[i + 1])
+
+        adjusted          = np.empty(m)
+        adjusted[order]   = adj_sorted
+        return adjusted
 
     # ── Statistical tests ──────────────────────────────────────────────────────
 
