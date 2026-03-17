@@ -52,20 +52,24 @@ class DriftMitigator:
             if col not in combined.columns:
                 continue
 
+            psi = (
+                drift_report[col].get("psi", 0)
+                if col in drift_report
+                else temporal_report[col].get("psi", 0)
+            )
+
             if pd.api.types.is_numeric_dtype(combined[col]):
                 combined, col_weights = self._align_numerical(
-                    combined, train_df, test_df, col, is_train
+                    combined, train_df, test_df, col, is_train, psi=psi
                 )
             else:
                 col_weights = self._align_categorical(
                     combined, train_df, test_df, col, is_train
                 )
 
-            p_value = ( #compares the p value
-                drift_report[col]["p_value"]
-                if col in drift_report
-                else temporal_report[col]["p_value"]
-            )
+            p_drift    = drift_report.get(col, {}).get("p_value", 1.0)
+            p_temporal = temporal_report.get(col, {}).get("p_value", 1.0)
+            p_value    = min(p_drift, p_temporal)
             if p_value < 0.01:
                 strength = 1.0
             elif p_value < 0.05:
@@ -88,7 +92,7 @@ class DriftMitigator:
 
     # ── Numerical alignment ────────────────────────────────────────────────────
 
-    def _align_numerical(self, combined, train_df, test_df, col, is_train):
+    def _align_numerical(self, combined, train_df, test_df, col, is_train, psi=0):
         # Clip train values to test distribution range
         test_min = test_df[col].quantile(0.01)
         test_max = test_df[col].quantile(0.99)
@@ -99,7 +103,13 @@ class DriftMitigator:
         test_std    = test_df[col].std() + 1e-9
         train_vals  = combined.loc[is_train, col].fillna(test_median).values
         distances   = np.abs(train_vals - test_median) / test_std
-        col_weights = np.exp(-1.5 * distances)
+        if psi >= 0.25:
+            proximity_factor = -2.0
+        elif psi >= 0.1:
+            proximity_factor = -1.5
+        else:
+            proximity_factor = -1.0
+        col_weights = np.exp(proximity_factor * distances)
         col_weights /= col_weights.mean()
 
         self.mitigation_log[col] = "proximity reweighting"
