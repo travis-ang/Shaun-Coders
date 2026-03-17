@@ -43,7 +43,7 @@ def main():
     # ── 1. Load ────────────────────────────────────────────────────────────────
     print("\n📂 Loading data...")
     loader            = DataLoader(args.train_data_filepath, args.test_data_filepath)
-    train_df, test_df = loader.load()
+    loader.load()
     test_ids          = loader.test_ids
 
     # ── 2. Combine ─────────────────────────────────────────────────────────────
@@ -55,8 +55,7 @@ def main():
     drift_start = time.time()
     detector    = DriftDetector(alpha=0.05)
 
-    drift_report    = detector.detect(train_df, test_df, ignore_cols=DataLoader.DROP_COLS)
-    temporal_report = detector.detect_temporal(train_df, ignore_cols=DataLoader.DROP_COLS)
+    drift_report, temporal_report = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
 
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Intra-train temporal  : {len(detector.temporal_drifted_columns)} features")
