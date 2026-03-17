@@ -63,7 +63,7 @@ def main():
 
     # ── 4. Mitigate on combined ────────────────────────────────────────────────
     print("🛠️  Mitigating drift on combined dataset...")
-    mitigator = DriftMitigator(temporal_decay=2.0)
+    mitigator = DriftMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,

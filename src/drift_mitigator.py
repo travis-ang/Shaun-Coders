@@ -15,10 +15,9 @@ import pandas as pd
 
 
 class DriftMitigator:
-    _SPLIT_COL = "__is_test__"
+    _SPLIT_COL = "__is_test__" 
 
-    def __init__(self, temporal_decay: float = 2.0):
-        self.temporal_decay = temporal_decay
+    def __init__(self):
         self.mitigation_log = {}
 
     def mitigate(
@@ -33,23 +32,15 @@ class DriftMitigator:
             corrected_combined  — dataframe with aligned distributions
             sample_weights      — per-row weights (only train rows are weighted)
         """
-        combined       = combined.copy()
-        n              = len(combined)
+        combined = combined.copy()
+        n = len(combined)
         sample_weights = np.ones(n)
 
-        is_train = combined[self._SPLIT_COL] == 0
-        is_test  = combined[self._SPLIT_COL] == 1
+        is_train = combined[self._SPLIT_COL] == 0 #creates true/false list
+        is_test = combined[self._SPLIT_COL] == 1
 
         train_df = combined[is_train]
-        test_df  = combined[is_test]
-
-        # ── 1. Temporal weighting on train rows ────────────────────────────────
-        if "month_idx" in combined.columns:
-            tw = self._temporal_weights(combined, is_train)
-            sample_weights[is_train.values] *= tw
-            self.mitigation_log["[temporal weighting]"] = (
-                f"exponential decay={self.temporal_decay} applied to train rows"
-            )
+        test_df = combined[is_test]
 
         # ── 2. Distribution alignment on drifted columns ───────────────────────
         all_drifted = set(
@@ -70,6 +61,19 @@ class DriftMitigator:
                     combined, train_df, test_df, col, is_train
                 )
 
+            p_value = (
+                drift_report[col]["p_value"]
+                if col in drift_report
+                else temporal_report[col]["p_value"]
+            )
+            if p_value < 0.01:
+                strength = 1.0
+            elif p_value < 0.05:
+                strength = 0.4
+            else:
+                strength = 0.05
+            col_weights = 1 + (col_weights - 1) * strength
+
             sample_weights[is_train.values] *= col_weights
 
         # ── Normalise weights (train only) ─────────────────────────────────────
@@ -81,16 +85,6 @@ class DriftMitigator:
         sample_weights[is_test.values] = 1.0
 
         return combined, sample_weights
-
-    # ── Temporal weighting ─────────────────────────────────────────────────────
-
-    def _temporal_weights(self, combined, is_train):
-        train_month = combined.loc[is_train, "month_idx"].values
-        min_m, max_m = train_month.min(), train_month.max()
-        norm  = (train_month - min_m) / max(max_m - min_m, 1)
-        tw    = np.exp(self.temporal_decay * norm)
-        tw   /= tw.mean()
-        return tw
 
     # ── Numerical alignment ────────────────────────────────────────────────────
 
