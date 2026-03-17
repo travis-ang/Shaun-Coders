@@ -61,7 +61,7 @@ class DriftMitigator:
                     combined, train_df, test_df, col, is_train
                 )
 
-            p_value = (
+            p_value = ( #compares the p value
                 drift_report[col]["p_value"]
                 if col in drift_report
                 else temporal_report[col]["p_value"]
@@ -94,15 +94,15 @@ class DriftMitigator:
         test_max = test_df[col].quantile(0.99)
         combined.loc[is_train, col] = combined.loc[is_train, col].clip(test_min, test_max)
 
-        # Upweight train rows whose values are close to the test mean
-        test_mean   = test_df[col].mean()
+        # Upweight train rows whose values are close to the test median
+        test_median = test_df[col].median()
         test_std    = test_df[col].std() + 1e-9
-        train_vals  = combined.loc[is_train, col].fillna(test_mean).values
-        distances   = np.abs(train_vals - test_mean) / test_std
-        col_weights = np.exp(-0.5 * distances)
+        train_vals  = combined.loc[is_train, col].fillna(test_median).values
+        distances   = np.abs(train_vals - test_median) / test_std
+        col_weights = np.exp(-1.5 * distances)
         col_weights /= col_weights.mean()
 
-        self.mitigation_log[col] = "clipped to test [1%,99%] + proximity reweighting"
+        self.mitigation_log[col] = "proximity reweighting"
         return combined, col_weights
 
     # ── Categorical alignment ──────────────────────────────────────────────────
