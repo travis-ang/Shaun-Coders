@@ -13,24 +13,26 @@ Output structure is identical to before so DriftMitigator needs no changes.
 import numpy as np
 import pandas as pd
 from scipy import stats
+from data_loader import DataLoader
 
 
 class DriftDetector:
     def __init__(self, alpha: float = 0.05):
-        self.alpha            = alpha
-        self.drift_report     = {}   # test months vs train baseline
-        self.temporal_report  = {}   # rolling within train months
-        self.monthly_report   = {}   # detailed: (m_prev, m_curr) -> {col: result}
+        self.alpha                  = alpha
+        self.drift_report           = {}   # test months vs train baseline
+        self.temporal_report        = {}   # rolling within train months
+        self.monthly_report         = {}   # detailed: (m_prev, m_curr) -> {col: result}
+        self.train_month_similarity = {}   # train month -> avg KS p-value vs test dist
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
     def detect(self, combined_df: pd.DataFrame, ignore_cols: list):
         """
         Takes the combined train+test dataframe (with month_idx and __is_test__).
-        Returns (drift_report, temporal_report).
+        Returns (drift_report, temporal_report, train_month_similarity).
         """
         if "month_idx" not in combined_df.columns:
-            return self.drift_report, self.temporal_report
+            return self.drift_report, self.temporal_report, self.train_month_similarity
 
         combined = combined_df.sort_values("month_idx").reset_index(drop=True)
         months   = sorted(combined["month_idx"].unique())
@@ -88,7 +90,23 @@ class DriftDetector:
 
         self._aggregate(list(test_month_reports.keys()), self.drift_report, test_month_reports)
 
-        return self.drift_report, self.temporal_report
+        # ── 4. Per-train-month similarity vs full test distribution ──────────
+        test_df      = combined[combined["__is_test__"] == 1]
+        numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(combined[c])]
+
+        for m in train_months:
+            month_data = combined[combined["month_idx"] == m]
+            p_values   = []
+            for col in numeric_cols:
+                a = month_data[col].dropna()
+                b = test_df[col].dropna()
+                if len(a) > 0 and len(b) > 0:
+                    _, p = stats.ks_2samp(a, b)
+                    p_values.append(p)
+            label = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            self.train_month_similarity[label] = round(float(np.mean(p_values)), 6) if p_values else float("nan")
+
+        return self.drift_report, self.temporal_report, self.train_month_similarity
 
     # ── Aggregation ───────────────────────────────────────────────────────────
 
