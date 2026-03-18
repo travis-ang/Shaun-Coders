@@ -55,7 +55,7 @@ def main():
     drift_start = time.time()
     detector    = DriftDetector(alpha=0.05)
 
-    drift_report, temporal_report = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
+    drift_report, temporal_report, train_month_similarity = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
 
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Intra-train temporal  : {len(detector.temporal_drifted_columns)} features")
@@ -71,7 +71,7 @@ def main():
 
     drift_elapsed = time.time() - drift_start
 
-    reporter.print_drift_summary(drift_report, temporal_report, mitigator.mitigation_log)
+    reporter.print_drift_summary(drift_report, temporal_report, mitigator.mitigation_log, train_month_similarity)
     reporter.print_runtime(drift_elapsed)
 
     # ── 5. Split back ──────────────────────────────────────────────────────────

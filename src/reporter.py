@@ -9,7 +9,7 @@ DIVIDER = "=" * 65
 
 class Reporter:
 
-    def print_drift_summary(self, drift_report, temporal_report, mitigation_log):
+    def print_drift_summary(self, drift_report, temporal_report, mitigation_log, train_month_similarity=None):
         drifted          = {c: i for c, i in drift_report.items()    if i["drift"]}
         temporal_drifted = {c: i for c, i in temporal_report.items() if i["drift"]}
 
@@ -36,6 +36,22 @@ class Reporter:
             print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in temporal_drifted.items():
                 print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
+
+        # Per-train-month similarity
+        if train_month_similarity:
+            print(f"\n  📈 Train Month Similarity to Test Distribution  (avg KS p-value, higher = more similar)")
+            print(f"\n  {'Month':<10} {'Similarity Score':<20} {'Signal'}")
+            print(f"  {'-'*10} {'-'*20} {'-'*15}")
+            for month, score in sorted(train_month_similarity.items()):
+                if score != score:  # nan check
+                    signal = "insufficient data"
+                elif score >= 0.5:
+                    signal = "similar"
+                elif score >= 0.1:
+                    signal = "moderate drift"
+                else:
+                    signal = "dissimilar"
+                print(f"  {month:<10} {score:<20.6f} {signal}")
 
         # Mitigation
         print(f"\n  🛠️  Mitigation Applied:")
