@@ -6,16 +6,11 @@ Person 4 — Feature Engineering & Preprocessing
 Built on the proven baseline (0.7064) with targeted improvements:
 
   ADDED vs baseline:
-    1. Drop demographic noise: married, usergender, numberofdependents,
-       country, state — these describe WHO someone is, not WHAT they do.
-       Patterns like "married people churn less" appear in 70k rows but
-       won't hold on 2M hidden rows from different time periods.
-
-    2. geo_region — lat/long binned into 6 broad US regions.
+    1. geo_region — lat/long binned into 6 broad US regions.
        Exact coordinates memorise addresses. Broad regions carry real
        signal (urban competition, network coverage) and generalise.
 
-    3. monthly_charge_tier — monthlycharge binned into 4 price tiers.
+    2. monthly_charge_tier — monthlycharge binned into 4 price tiers.
        Exact dollar amounts memorise pricing. Tiers generalise.
 
   UNCHANGED from baseline:
@@ -23,9 +18,6 @@ Built on the proven baseline (0.7064) with targeted improvements:
     - tenure_group, age_group, population_group bins
     - .astype('category') for LightGBM native handler
     - combine train+test before engineering
-
-Rule: WHO someone is = demographic noise = drop.
-      WHAT they do    = behavioural signal = keep.
 """
 
 import pandas as pd
@@ -34,28 +26,6 @@ import numpy as np
 TARGET_COL = "churnstatus"
 
 # ── Columns to drop ───────────────────────────────────────────────────────────
-
-BASELINE_DROP = [
-    "customerid",       # confirmed identifier
-    "lattitude",        # raw coordinate — replaced by geo_region
-    "longtitude",       # raw coordinate — replaced by geo_region (typo in dataset)
-    "areacode",         # too granular
-    "locationcity",     # too granular
-    "youngadultflag",   # redundant with userage
-    "retireestauts",    # redundant with userage (typo in dataset)
-    "dependents",       # redundant with numberofdependents
-    "month",            # confirmed temporal trap
-]
-
-DEMOGRAPHIC_DROP = [
-    "usergender",           # WHO someone is — doesn't drive churn
-    "married",              # WHO someone is — weak signal, won't generalise
-    "numberofdependents",   # model memorises exact numbers 0,1,2,3
-    "country",              # near-zero variance
-    "state",                # model memorises specific states
-]
-
-ALL_DROP = BASELINE_DROP + DEMOGRAPHIC_DROP
 
 # ── Service columns for lock-in score ────────────────────────────────────────
 
@@ -166,11 +136,6 @@ class Preprocessor:
                 lambda row: _assign_region(row[lat_col], row[lon_col]), axis=1
             ).astype("category")
             print("[preprocessor] Created geo_region")
-
-        # ── Drop all noise ────────────────────────────────────────────────
-        cols_to_drop = [c for c in ALL_DROP if c in df.columns]
-        df = df.drop(columns=cols_to_drop)
-        print(f"[preprocessor] Dropped {len(cols_to_drop)} columns")
 
         # ── BASELINE: 3 proven engineered features ────────────────────────
         #
