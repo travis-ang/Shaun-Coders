@@ -67,6 +67,18 @@ class DriftDetector:
                     self._chi_square_test(col, a, b, self.monthly_report[pair_key])
 
         # ── 2. Temporal report — worst drift across train month pairs ──────────
+        self._create_temporal_report(months, train_months)
+
+        # ── 3. Drift report — each test month vs full train baseline ──────────
+        self._create_drift_report(combined, test_months, train_df, cols)
+
+        # ── 4. Per-train-month similarity vs full test distribution ──────────
+        self._create_train_month_similarity_report(combined, train_months, cols)
+
+        return self.drift_report, self.temporal_report, self.train_month_similarity
+
+    def _create_temporal_report(self, months: list, train_months: list):
+        """Aggregates BH-corrected drift across consecutive train month pairs."""
         train_pairs = [
             (months[i - 1], months[i])
             for i in range(1, len(months))
@@ -74,7 +86,8 @@ class DriftDetector:
         ]
         self._aggregate(train_pairs, self.temporal_report, self.monthly_report)
 
-        # ── 3. Drift report — each test month vs full train baseline ──────────
+    def _create_drift_report(self, combined: pd.DataFrame, test_months: list, train_df: pd.DataFrame, cols: list):
+        """Computes drift for each test month vs the full train baseline, then BH-corrects."""
         test_month_reports = {}
         for m in test_months:
             test_month_data = combined[combined["month_idx"] == m]
@@ -87,10 +100,10 @@ class DriftDetector:
                     self._ks_test(col, a, b, test_month_reports[key])
                 else:
                     self._chi_square_test(col, a, b, test_month_reports[key])
-
         self._aggregate(list(test_month_reports.keys()), self.drift_report, test_month_reports)
 
-        # ── 4. Per-train-month similarity vs full test distribution ──────────
+    def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
+        """Computes per-train-month avg KS p-value against the full test distribution."""
         test_df      = combined[combined["__is_test__"] == 1]
         numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(combined[c])]
 
@@ -105,8 +118,6 @@ class DriftDetector:
                     p_values.append(p)
             label = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
             self.train_month_similarity[label] = round(float(np.mean(p_values)), 6) if p_values else float("nan")
-
-        return self.drift_report, self.temporal_report, self.train_month_similarity
 
     # ── Aggregation ───────────────────────────────────────────────────────────
 
