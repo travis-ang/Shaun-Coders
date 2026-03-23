@@ -20,9 +20,9 @@ import time
 import warnings
 
 from data_loader     import DataLoader
-from drift_detector  import DriftDetector
-from drift_mitigator import DriftMitigator
-from preprocessor    import Preprocessor
+from detection.BaseDriftDetector  import BaseDriftDetector
+from mitigation.BaseDriftMitigator import BaseDriftMitigator
+from preprocessing.BaseDriftPreprocessor    import BaseDriftPreprocessor
 from trainer         import Trainer
 from reporter        import Reporter
 
@@ -53,7 +53,7 @@ def main():
     # ── 3. Detect drift ────────────────────────────────────────────────────────
     print("\n🔍 Detecting drift...")
     drift_start = time.time()
-    detector    = DriftDetector(alpha=0.05)
+    detector    = BaseDriftDetector(alpha=0.05)
 
     drift_report, temporal_report, train_month_similarity = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
 
@@ -62,7 +62,7 @@ def main():
 
     # ── 4. Mitigate on combined ────────────────────────────────────────────────
     print("🛠️  Mitigating drift on combined dataset...")
-    mitigator = DriftMitigator()
+    mitigator = BaseDriftMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,
@@ -87,7 +87,7 @@ def main():
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
-    preprocessor             = Preprocessor()
+    preprocessor             = BaseDriftPreprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
 
     # ── 7. Train ───────────────────────────────────────────────────────────────

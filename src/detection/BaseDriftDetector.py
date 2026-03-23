@@ -16,7 +16,7 @@ from scipy import stats
 from data_loader import DataLoader
 
 
-class DriftDetector:
+class BaseDriftDetector:
     def __init__(self, alpha: float = 0.05):
         self.alpha                  = alpha
         self.drift_report           = {}   # test months vs train baseline

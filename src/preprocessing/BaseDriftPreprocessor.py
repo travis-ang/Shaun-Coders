@@ -5,7 +5,7 @@ TARGET_COL = "churnstatus"
 DROP_COLS  = {"customerid", "month", "month_idx"}  # non-feature columns to exclude
 
 
-class Preprocessor:
+class BaseDriftPreprocessor:
 
     def __init__(self):
         self.train_columns = None

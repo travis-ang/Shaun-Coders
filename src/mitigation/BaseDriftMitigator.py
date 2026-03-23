@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 
-class DriftMitigator:
+class BaseDriftMitigator:
     _SPLIT_COL = "__is_test__" 
 
     def __init__(self):
