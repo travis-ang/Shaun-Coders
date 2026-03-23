@@ -69,7 +69,14 @@ class DataLoader:
         for df in [self.train_df, self.test_df]:
             str_cols = df.select_dtypes(include="object").columns
             for col in str_cols:
-                df[col] = df[col].str.strip().str.lower().str.replace('-', ' ').str.replace(r'\s+', ' ', regex=True)
+                df[col] = (df[col]
+    .str.replace('\xa0', ' ', regex=False)  # non-breaking spaces
+    .str.strip()
+    .str.lower()
+    .str.replace(r'[-_]', ' ', regex=True)  # hyphens and underscores → space
+    .str.replace(r'\s+', ' ', regex=True)   # collapse multiple spaces
+    .str.strip()                             # strip again after replacements
+)
 
     def _validate(self):
         assert self.TARGET in self.train_df.columns, f"Missing '{self.TARGET}' in train"
