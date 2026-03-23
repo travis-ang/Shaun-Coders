@@ -31,6 +31,7 @@ class DataLoader:
         self.train_df = pd.read_csv(self.train_path)
         self.test_df  = pd.read_csv(self.test_path)
         self._validate()
+        self._normalise_categoricals()
         self._add_month_index()
 
         print(f"   Train : {self.train_df.shape}  |  months: {self._month_range(self.train_df)}")
@@ -61,6 +62,21 @@ class DataLoader:
         return train, test
 
     # ── Helpers ────────────────────────────────────────────────────────────────
+
+    def _normalise_categoricals(self):
+        """Strip whitespace and title-case all string columns so variants like
+        'One Year' and 'one year' are treated as the same category."""
+        for df in [self.train_df, self.test_df]:
+            str_cols = df.select_dtypes(include="object").columns
+            for col in str_cols:
+                df[col] = (df[col]
+    .str.replace('\xa0', ' ', regex=False)  # non-breaking spaces
+    .str.strip()
+    .str.lower()
+    .str.replace(r'[-_]', ' ', regex=True)  # hyphens and underscores → space
+    .str.replace(r'\s+', ' ', regex=True)   # collapse multiple spaces
+    .str.strip()                             # strip again after replacements
+)
 
     def _validate(self):
         assert self.TARGET in self.train_df.columns, f"Missing '{self.TARGET}' in train"
