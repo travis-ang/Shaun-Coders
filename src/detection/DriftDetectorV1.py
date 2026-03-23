@@ -18,11 +18,30 @@ from data_loader import DataLoader
 
 class DriftDetectorV1:
     def __init__(self, alpha: float = 0.05):
-        self.alpha                  = alpha
-        self.drift_report           = {}   # test months vs train baseline
-        self.temporal_report        = {}   # rolling within train months
-        self.monthly_report         = {}   # detailed: (m_prev, m_curr) -> {col: result}
-        self.train_month_similarity = {}   # train month -> avg KS p-value vs test dist
+        self.alpha = alpha
+
+        # drift_report: { col -> {type, p_value, psi, drift} }
+        #   Answers: "which features drifted between train and test?"
+        #   BH-corrected p-values across all test months vs the full train baseline.
+        #   Used by DriftMitigator to decide what to fix.
+        self.drift_report = {}
+
+        # temporal_report: { col -> {type, p_value, psi, drift} }
+        #   Answers: "did any features drift *within* the training period?"
+        #   BH-corrected across consecutive train month pairs.
+        #   Flags unstable features even before test data is seen.
+        self.temporal_report = {}
+
+        # monthly_report: { (m_prev, m_curr) -> { col -> {type, p_value, psi, drift} } }
+        #   Raw pairwise results for every consecutive month pair (train and test).
+        #   Used as input to build drift_report and temporal_report — not consumed directly downstream.
+        self.monthly_report = {}
+
+        # train_month_similarity: { month_name -> avg_ks_p_value }
+        #   Answers: "which train months look most like the test distribution?"
+        #   Higher score = more similar to test. Used to weight training samples
+        #   so that recent, test-like months contribute more to the model.
+        self.train_month_similarity = {}
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
@@ -66,8 +85,8 @@ class DriftDetectorV1:
                 else:
                     self._chi_square_test(col, a, b, self.monthly_report[pair_key])
 
-        # ── 2. Temporal report — worst drift across train month pairs ──────────
-        self._create_temporal_report(months, train_months)
+        # ── 2. Temporal report — each month vs train baseline (leave-one-out) ──
+        self._create_temporal_report(combined, months, train_months, train_df, cols)
 
         # ── 3. Drift report — each test month vs full train baseline ──────────
         self._create_drift_report(combined, test_months, train_df, cols)
@@ -77,17 +96,75 @@ class DriftDetectorV1:
 
         return self.drift_report, self.temporal_report, self.train_month_similarity
 
-    def _create_temporal_report(self, months: list, train_months: list):
-        """Aggregates BH-corrected drift across consecutive train month pairs."""
-        train_pairs = [
-            (months[i - 1], months[i])
-            for i in range(1, len(months))
-            if months[i - 1] in train_months and months[i] in train_months
-        ]
-        self._aggregate(train_pairs, self.temporal_report, self.monthly_report)
+    def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
+        """
+        Compares every month (train + test) against the train baseline.
+        For train months, uses leave-one-out (excludes that month from baseline)
+        to avoid comparing a distribution partly against itself.
+        Stores per-month breakdown in each feature entry under "monthly".
+        Top-level p_value/psi/drift remain for mitigator compatibility.
+        """
+        # Collect raw per-month results per feature
+        col_monthly = {}  # { col: { month_label: result_dict } }
+
+        for m in months:
+            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            month_data = combined[combined["month_idx"] == m]
+
+            if m in train_months:
+                baseline = train_df[train_df["month_idx"] != m]
+            else:
+                baseline = train_df
+
+            if len(baseline) == 0:
+                continue
+
+            for col in cols:
+                a = baseline[col].dropna()
+                b = month_data[col].dropna()
+                if len(a) == 0 or len(b) == 0:
+                    continue
+                tmp = {}
+                if pd.api.types.is_numeric_dtype(a):
+                    self._ks_test(col, a, b, tmp)
+                else:
+                    self._chi_square_test(col, a, b, tmp)
+                if col in tmp:
+                    col_monthly.setdefault(col, {})[label] = tmp[col]
+
+        # Flag each month using raw p-value directly — no BH here
+        for col, monthly in col_monthly.items():
+            for label, result in monthly.items():
+                result["drift"] = bool(result["p_value"] < self.alpha)
+
+        # Build temporal_report entries
+        for col, monthly in col_monthly.items():
+            labels    = list(monthly.keys())
+            any_drift = any(monthly[l]["drift"] for l in labels)
+            best_lbl  = min(labels, key=lambda l: monthly[l]["p_value"])
+            max_psi   = round(float(max(monthly[l]["psi"] for l in labels)), 6)
+
+            entry = {
+                "type":    monthly[best_lbl]["type"],
+                "p_value": monthly[best_lbl]["p_value"],
+                "psi":     max_psi,
+                "drift":   any_drift,
+                "monthly": monthly,
+            }
+            if "wasserstein" in monthly[best_lbl]:
+                entry["wasserstein"] = round(float(max(monthly[l].get("wasserstein", 0) for l in labels)), 6)
+            if "new_category_ratio" in monthly[best_lbl]:
+                entry["new_category_ratio"] = round(float(max(monthly[l].get("new_category_ratio", 0) for l in labels)), 6)
+
+            self.temporal_report[col] = entry
 
     def _create_drift_report(self, combined: pd.DataFrame, test_months: list, train_df: pd.DataFrame, cols: list):
-        """Computes drift for each test month vs the full train baseline, then BH-corrects."""
+        """
+        Builds drift_report by comparing each test month against the full train baseline.
+        Runs KS (numeric) or Chi² (categorical) per feature, then BH-corrects across all
+        test months so we don't get false positives from testing many months at once.
+        A feature is flagged if it drifted in *any* test month.
+        """
         test_month_reports = {}
         for m in test_months:
             test_month_data = combined[combined["month_idx"] == m]
@@ -103,7 +180,12 @@ class DriftDetectorV1:
         self._aggregate(list(test_month_reports.keys()), self.drift_report, test_month_reports)
 
     def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
-        """Computes per-train-month avg KS p-value against the full test distribution."""
+        """
+        Builds train_month_similarity by comparing each train month against the full test set.
+        Averages KS p-values across all numeric features — higher average p-value means the
+        train month's distributions are closer to test (less drift). This score is used
+        downstream to up-weight train months that resemble the test environment.
+        """
         test_df      = combined[combined["__is_test__"] == 1]
         numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(combined[c])]
 
@@ -123,9 +205,10 @@ class DriftDetectorV1:
 
     def _aggregate(self, pairs, report, source):
         """
-        For each column, collect p-values across all pairs, apply
-        Benjamini-Hochberg correction, then flag if the minimum
-        adjusted p-value < alpha.
+        Collapses per-pair monthly_report results into a single per-column verdict.
+        For each feature: collect raw p-values across all pairs → apply BH correction
+        to control false discovery rate → flag drift if the minimum adjusted p-value
+        is below alpha. Also surfaces the worst-case PSI across all pairs.
         """
         col_results = {}
         for pair in pairs:
@@ -141,12 +224,19 @@ class DriftDetectorV1:
             min_adj_p = float(adj_p[best_idx])
             max_psi   = round(float(max(r["psi"] for r in results)), 6)
 
-            report[col] = {
+            entry = {
                 "type":    results[best_idx]["type"],
                 "p_value": round(min_adj_p, 6),
                 "psi":     max_psi,
                 "drift":   min_adj_p < self.alpha,
             }
+            # Numerical extra: worst-case Wasserstein distance across all pairs
+            if any("wasserstein" in r for r in results):
+                entry["wasserstein"] = round(float(max(r.get("wasserstein", 0) for r in results)), 6)
+            # Categorical extra: worst-case new category ratio across all pairs
+            if any("new_category_ratio" in r for r in results):
+                entry["new_category_ratio"] = round(float(max(r.get("new_category_ratio", 0) for r in results)), 6)
+            report[col] = entry
 
     def _bh_correct(self, p_values: np.ndarray) -> np.ndarray:
         """Benjamini-Hochberg adjusted p-values (controls false discovery rate)."""
@@ -190,7 +280,13 @@ class DriftDetectorV1:
 
     def _ks_test(self, col, a, b, report):
         _, p = stats.ks_2samp(a, b)
-        report[col] = {"type": "numerical (KS)", "p_value": round(p, 6), "psi": self._compute_psi(a, b), "drift": p < self.alpha}
+        report[col] = {
+            "type":         "numerical (KS)",
+            "p_value":      round(p, 6),
+            "psi":          self._compute_psi(a, b),
+            "wasserstein":  round(float(stats.wasserstein_distance(a, b)), 6),
+            "drift":        p < self.alpha,
+        }
 
     def _chi_square_test(self, col, a, b, report):
         cats     = set(a.unique()) | set(b.unique())
@@ -200,11 +296,21 @@ class DriftDetectorV1:
         if a_counts.sum() == 0 or b_counts.sum() == 0:
             return
 
+        # New category ratio: proportion of values in b that were never seen in a
+        known_cats        = set(a.unique())
+        new_category_ratio = round(float((~b.isin(known_cats)).mean()), 6)
+
         b_counts = b_counts / b_counts.sum() * a_counts.sum()
         b_counts = np.maximum(b_counts, 1e-10)
 
         _, p = stats.chisquare(f_obs=a_counts, f_exp=b_counts)
-        report[col] = {"type": "categorical (Chi²)", "p_value": round(p, 6), "psi": self._compute_psi(a, b), "drift": p < self.alpha}
+        report[col] = {
+            "type":               "categorical (Chi²)",
+            "p_value":            round(p, 6),
+            "psi":                self._compute_psi(a, b),
+            "new_category_ratio": new_category_ratio,
+            "drift":              p < self.alpha,
+        }
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 

@@ -20,11 +20,11 @@ import time
 import warnings
 
 from data_loader     import DataLoader
-from detection.BaseDriftDetector  import BaseDriftDetector
+from detection.DriftDetectorV1    import DriftDetectorV1
 from mitigation.BaseDriftMitigator import BaseDriftMitigator
 from preprocessing.BasePreprocessor    import BasePreprocessor
 from trainer         import Trainer
-from reporter        import Reporter
+from reporting.RobustReporter import RobustReporter
 
 warnings.filterwarnings("ignore")
 
@@ -38,7 +38,7 @@ def parse_args():
 
 def main():
     args     = parse_args()
-    reporter = Reporter()
+    reporter = RobustReporter()
 
     # ── 1. Load ────────────────────────────────────────────────────────────────
     print("\n📂 Loading data...")
@@ -53,12 +53,12 @@ def main():
     # ── 3. Detect drift ────────────────────────────────────────────────────────
     print("\n🔍 Detecting drift...")
     drift_start = time.time()
-    detector    = BaseDriftDetector(alpha=0.05)
+    detector    = DriftDetectorV1(alpha=0.05)
 
     drift_report, temporal_report, train_month_similarity = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
 
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
-    print(f"   Intra-train temporal  : {len(detector.temporal_drifted_columns)} features")
+    print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
     # ── 4. Mitigate on combined ────────────────────────────────────────────────
     print("🛠️  Mitigating drift on combined dataset...")
