@@ -22,7 +22,7 @@ import warnings
 from data_loader     import DataLoader
 from detection.BaseDriftDetector  import BaseDriftDetector
 from mitigation.BaseDriftMitigator import BaseDriftMitigator
-from preprocessing.BaseDriftPreprocessor    import BaseDriftPreprocessor
+from preprocessing.BasePreprocessor    import BasePreprocessor
 from trainer         import Trainer
 from reporter        import Reporter
 
@@ -87,7 +87,7 @@ def main():
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
-    preprocessor             = BaseDriftPreprocessor()
+    preprocessor             = BasePreprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
 
     # ── 7. Train ───────────────────────────────────────────────────────────────
