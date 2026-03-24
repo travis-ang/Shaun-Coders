@@ -67,7 +67,7 @@ class DataLoader:
         """Strip whitespace and title-case all string columns so variants like
         'One Year' and 'one year' are treated as the same category."""
         for df in [self.train_df, self.test_df]:
-            str_cols = df.select_dtypes(include="object").columns
+            str_cols = [c for c in df.select_dtypes(include="object").columns if c != "Month"]
             for col in str_cols:
                 df[col] = (df[col]
     .str.replace('\xa0', ' ', regex=False)  # non-breaking spaces
