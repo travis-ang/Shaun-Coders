@@ -52,27 +52,30 @@ def main():
 
     # ── 3. Detect drift ────────────────────────────────────────────────────────
     print("\n🔍 Detecting drift...")
-    drift_start = time.time()
-    detector    = DriftDetectorV1(alpha=0.05)
+    t0       = time.time()
+    detector = DriftDetectorV1(alpha=0.05)
 
     drift_report, temporal_report, train_month_similarity = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
+    drift_elapsed = time.time() - t0
 
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
+    reporter.print_drift_summary(drift_report, temporal_report, train_month_similarity)
+
     # ── 4. Mitigate on combined ────────────────────────────────────────────────
-    print("🛠️  Mitigating drift on combined dataset...")
+    print("\n🛠️  Mitigating drift...")
+    t0        = time.time()
     mitigator = BaseDriftMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,
         temporal_report=temporal_report,
     )
+    mitigation_elapsed = time.time() - t0
 
-    drift_elapsed = time.time() - drift_start
-
-    reporter.print_drift_summary(drift_report, temporal_report, mitigator.mitigation_log, train_month_similarity)
-    reporter.print_runtime(drift_elapsed)
+    reporter.print_mitigation_summary(mitigator.mitigation_log)
+    reporter.print_runtime(drift_elapsed, mitigation_elapsed)
 
     # ── 5. Split back ──────────────────────────────────────────────────────────
     print("✂️  Splitting back into train and test...")

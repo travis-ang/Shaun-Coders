@@ -11,18 +11,17 @@ DIVIDER = "=" * 95
 
 class RobustReporter(BaseReporter):
 
-    def print_drift_summary(self, drift_report, temporal_report, mitigation_log, train_month_similarity=None):
+    def print_drift_summary(self, drift_report, temporal_report, train_month_similarity=None):
         drifted          = {c: i for c, i in drift_report.items()    if i["drift"]}
         temporal_drifted = {c: i for c, i in temporal_report.items() if i["drift"]}
 
         print(f"\n{DIVIDER}")
-        print("                    DATA DRIFT DETECTION & MITIGATION SUMMARY (ROBUST)")
+        print("                         DATA DRIFT DETECTION SUMMARY (ROBUST)")
         print(DIVIDER)
 
         self._print_drift_table("Train vs Test Drift", drift_report, drifted)
         self._print_temporal_table(temporal_report, temporal_drifted)
 
-        # Per-train-month similarity
         if train_month_similarity:
             print(f"\n  📈 Train Month Similarity to Test Distribution  (avg KS p-value, higher = more similar)")
             print(f"\n  {'Month':<10} {'Similarity Score':<20} {'Signal'}")
@@ -38,11 +37,19 @@ class RobustReporter(BaseReporter):
                     signal = "dissimilar"
                 print(f"  {month:<10} {score:<20.6f} {signal}")
 
-        # Mitigation log
-        print(f"\n  🛠️  Mitigation Applied:")
-        for col, method in mitigation_log.items():
-            print(f"     {col:<40} {method}")
+        print(f"\n{DIVIDER}")
 
+    def print_mitigation_summary(self, mitigation_log):
+        print(f"\n{DIVIDER}")
+        print("                         DRIFT MITIGATION SUMMARY (ROBUST)")
+        print(DIVIDER)
+        if not mitigation_log:
+            print("     ✅ No mitigation applied.")
+        else:
+            print(f"\n  {'Column':<40} {'Method'}")
+            print(f"  {'-'*40} {'-'*30}")
+            for col, method in mitigation_log.items():
+                print(f"  {col:<40} {method}")
         print(f"\n{DIVIDER}")
 
     # ── Train vs Test table (flat summary) ───────────────────────────────────

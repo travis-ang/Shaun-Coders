@@ -9,12 +9,12 @@ DIVIDER = "=" * 65
 
 class BaseReporter:
 
-    def print_drift_summary(self, drift_report, temporal_report, mitigation_log, train_month_similarity=None):
+    def print_drift_summary(self, drift_report, temporal_report, train_month_similarity=None):
         drifted          = {c: i for c, i in drift_report.items()    if i["drift"]}
         temporal_drifted = {c: i for c, i in temporal_report.items() if i["drift"]}
 
         print(f"\n{DIVIDER}")
-        print("        DATA DRIFT DETECTION & MITIGATION SUMMARY")
+        print("              DATA DRIFT DETECTION SUMMARY")
         print(DIVIDER)
 
         # Train vs Test
@@ -25,12 +25,12 @@ class BaseReporter:
             print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in drifted.items():
-                 print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
 
         # Temporal drift
-        print(f"\n  📅 Intra-Train Temporal Drift  ({len(temporal_drifted)} / {len(temporal_report)} features drifted)")
+        print(f"\n  📅 Full Timeline Drift  ({len(temporal_drifted)} / {len(temporal_report)} features drifted)")
         if not temporal_drifted:
-            print("     ✅ No temporal drift detected within training data.")
+            print("     ✅ No temporal drift detected.")
         else:
             print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
@@ -43,7 +43,7 @@ class BaseReporter:
             print(f"\n  {'Month':<10} {'Similarity Score':<20} {'Signal'}")
             print(f"  {'-'*10} {'-'*20} {'-'*15}")
             for month, score in sorted(train_month_similarity.items()):
-                if score != score:  # nan check
+                if score != score:
                     signal = "insufficient data"
                 elif score >= 0.5:
                     signal = "similar"
@@ -53,11 +53,19 @@ class BaseReporter:
                     signal = "dissimilar"
                 print(f"  {month:<10} {score:<20.6f} {signal}")
 
-        # Mitigation
-        print(f"\n  🛠️  Mitigation Applied:")
-        for col, method in mitigation_log.items():
-            print(f"     {col:<38} {method}")
+        print(f"\n{DIVIDER}")
 
+    def print_mitigation_summary(self, mitigation_log):
+        print(f"\n{DIVIDER}")
+        print("              DRIFT MITIGATION SUMMARY")
+        print(DIVIDER)
+        if not mitigation_log:
+            print("     ✅ No mitigation applied.")
+        else:
+            print(f"\n  {'Column':<38} {'Method'}")
+            print(f"  {'-'*38} {'-'*30}")
+            for col, method in mitigation_log.items():
+                print(f"  {col:<38} {method}")
         print(f"\n{DIVIDER}")
 
     def _psi_severity(self, psi: float) -> str:
@@ -67,11 +75,13 @@ class BaseReporter:
             return "moderate"
         return "high"
 
-    def print_runtime(self, elapsed: float):
+    def print_runtime(self, drift_elapsed: float, mitigation_elapsed: float):
         print(f"\n{DIVIDER}")
         print("                          RUNTIME")
         print(DIVIDER)
-        print(f"  Drift detection & mitigation : {elapsed:.2f} seconds")
+        print(f"  Drift detection : {drift_elapsed:.2f}s")
+        print(f"  Mitigation      : {mitigation_elapsed:.2f}s")
+        print(f"  Combined        : {drift_elapsed + mitigation_elapsed:.2f}s")
         print(DIVIDER)
 
     def print_performance(self, auprc_train: float, auprc_test: float):
