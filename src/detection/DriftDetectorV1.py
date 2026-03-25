@@ -17,8 +17,10 @@ from data_loader import DataLoader
 
 
 class DriftDetectorV1:
-    def __init__(self, alpha: float = 0.05):
+    def __init__(self, alpha: float = 0.05, psi_threshold: float = 0.1, drift_month_fraction: float = 0.5):
         self.alpha = alpha
+        self.psi_threshold = psi_threshold
+        self.drift_month_fraction = drift_month_fraction
 
         # drift_report: { col -> {type, p_value, psi, drift} }
         #   Answers: "which features drifted between train and test?"
@@ -42,6 +44,8 @@ class DriftDetectorV1:
         #   Higher score = more similar to test. Used to weight training samples
         #   so that recent, test-like months contribute more to the model.
         self.train_month_similarity = {}
+
+        # Lol 
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
@@ -86,7 +90,7 @@ class DriftDetectorV1:
                     self._chi_square_test(col, a, b, self.monthly_report[pair_key])
 
         # ── 2. Temporal report — each month vs train baseline (leave-one-out) ──
-        self._create_temporal_report(combined, months, train_months, train_df, cols)
+        self._create_temporal_report(combined, train_months, train_df, cols)
 
         # ── 3. Drift report — each test month vs full train baseline ──────────
         self._create_drift_report(combined, test_months, train_df, cols)
@@ -96,7 +100,7 @@ class DriftDetectorV1:
 
         return self.drift_report, self.temporal_report, self.train_month_similarity
 
-    def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
+    def _create_temporal_report(self, combined: pd.DataFrame, train_months: list, train_df: pd.DataFrame, cols: list):
         """
         Compares every month (train + test) against the train baseline.
         For train months, uses leave-one-out (excludes that month from baseline)
@@ -104,17 +108,13 @@ class DriftDetectorV1:
         Stores per-month breakdown in each feature entry under "monthly".
         Top-level p_value/psi/drift remain for mitigator compatibility.
         """
-        # Collect raw per-month results per feature
+        # Collect raw per-month results per feature (train months only)
         col_monthly = {}  # { col: { month_label: result_dict } }
 
-        for m in months:
+        for m in train_months:
             label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
             month_data = combined[combined["month_idx"] == m]
-
-            if m in train_months:
-                baseline = train_df[train_df["month_idx"] != m]
-            else:
-                baseline = train_df
+            baseline   = train_df[train_df["month_idx"] != m]  # leave-one-out
 
             if len(baseline) == 0:
                 continue
@@ -132,23 +132,30 @@ class DriftDetectorV1:
                 if col in tmp:
                     col_monthly.setdefault(col, {})[label] = tmp[col]
 
-        # Flag each month using raw p-value directly — no BH here
+        # BH-correct p-values across all months per column, then flag per month
         for col, monthly in col_monthly.items():
-            for label, result in monthly.items():
-                result["drift"] = bool(result["p_value"] < self.alpha)
+            labels  = list(monthly.keys())
+            raw_p   = np.array([monthly[l]["p_value"] for l in labels])
+            adj_p   = self._bh_correct(raw_p)
+            for i, label in enumerate(labels):
+                monthly[label]["p_value"] = round(float(adj_p[i]), 6)
+                monthly[label]["drift"]   = bool(adj_p[i] < self.alpha and monthly[label]["psi"] >= self.psi_threshold)
 
-        # Build temporal_report entries
+        # Build temporal_report entries — require drift in a fraction of months + PSI gate
         for col, monthly in col_monthly.items():
-            labels    = list(monthly.keys())
-            any_drift = any(monthly[l]["drift"] for l in labels)
-            best_lbl  = min(labels, key=lambda l: monthly[l]["p_value"])
-            max_psi   = round(float(max(monthly[l]["psi"] for l in labels)), 6)
+            labels         = list(monthly.keys())
+            drifted_months = [l for l in labels if monthly[l]["drift"]]
+            drift_fraction = len(drifted_months) / len(labels) if labels else 0
+            has_drift      = drift_fraction >= self.drift_month_fraction
+
+            best_lbl = min(labels, key=lambda l: monthly[l]["p_value"])
+            max_psi  = round(float(max(monthly[l]["psi"] for l in labels)), 6)
 
             entry = {
                 "type":    monthly[best_lbl]["type"],
                 "p_value": monthly[best_lbl]["p_value"],
                 "psi":     max_psi,
-                "drift":   any_drift,
+                "drift":   has_drift,
                 "monthly": monthly,
             }
             if "wasserstein" in monthly[best_lbl]:
@@ -228,7 +235,7 @@ class DriftDetectorV1:
                 "type":    results[best_idx]["type"],
                 "p_value": round(min_adj_p, 6),
                 "psi":     max_psi,
-                "drift":   min_adj_p < self.alpha,
+                "drift":   min_adj_p < self.alpha and max_psi >= self.psi_threshold,
             }
             # Numerical extra: worst-case Wasserstein distance across all pairs
             if any("wasserstein" in r for r in results):
