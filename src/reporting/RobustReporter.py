@@ -23,15 +23,15 @@ class RobustReporter(BaseReporter):
         self._print_temporal_table(temporal_report, temporal_drifted)
 
         if train_month_similarity:
-            print(f"\n  📈 Train Month Similarity to Test Distribution  (avg KS p-value, higher = more similar)")
-            print(f"\n  {'Month':<10} {'Similarity Score':<20} {'Signal'}")
+            print(f"\n  📈 Train Month Similarity to Test Distribution  (avg PSI across all features, lower = more similar)")
+            print(f"\n  {'Month':<10} {'Avg PSI vs Test':<20} {'Signal'}")
             print(f"  {'-'*10} {'-'*20} {'-'*15}")
             for month, score in sorted(train_month_similarity.items()):
                 if score != score:
                     signal = "insufficient data"
-                elif score >= 0.5:
+                elif score < 0.05:
                     signal = "similar"
-                elif score >= 0.1:
+                elif score < 0.15:
                     signal = "moderate drift"
                 else:
                     signal = "dissimilar"
@@ -64,27 +64,36 @@ class RobustReporter(BaseReporter):
             print("     ✅ No drift detected.")
             return
 
-        numerical   = {c: i for c, i in drifted.items() if "wasserstein"        in i}
-        categorical = {c: i for c, i in drifted.items() if "new_category_ratio" in i}
-        other       = {c: i for c, i in drifted.items() if c not in numerical and c not in categorical}
+        numerical    = {c: i for c, i in drifted.items() if "wasserstein"          in i}
+        low_card_cat = {c: i for c, i in drifted.items() if "tvd"                  in i}
+        hi_card_cat  = {c: i for c, i in drifted.items() if "new_category_ratio"   in i}
+        other        = {c: i for c, i in drifted.items() if c not in numerical and c not in low_card_cat and c not in hi_card_cat}
 
         if numerical:
             print(f"\n  [Numerical — KS test]")
-            print(f"  {'Column':<38} {'p-value (BH)':<14} {'PSI':<10} {'Wasserstein':<14} {'Severity'}")
+            print(f"  {'Column':<38} {'p-value':<14} {'PSI':<10} {'Wasserstein':<14} {'Severity'}")
             print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*14} {'-'*10}")
             for col, info in numerical.items():
                 print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['wasserstein']:<14.6f} {self._psi_severity(info['psi'])}")
 
-        if categorical:
-            print(f"\n  [Categorical — Chi² test]")
-            print(f"  {'Column':<38} {'p-value (BH)':<14} {'PSI':<10} {'New Cat Ratio':<16} {'Severity'}")
+        if low_card_cat:
+            print(f"\n  [Categorical low-cardinality — TVD]")
+            print(f"  {'Column':<38} {'p-value':<14} {'TVD':<10} {'Majority Switch':<18} {'Severity'}")
+            print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*18} {'-'*10}")
+            for col, info in low_card_cat.items():
+                switch = "YES ⚠" if info.get("majority_class_switch") else "no"
+                print(f"  {col:<38} {info['p_value']:<14.6f} {info['tvd']:<10.6f} {switch:<18} {self._psi_severity(info['tvd'])}")
+
+        if hi_card_cat:
+            print(f"\n  [Categorical high-cardinality — Chi² test]")
+            print(f"  {'Column':<38} {'p-value':<14} {'PSI':<10} {'New Cat Ratio':<16} {'Severity'}")
             print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*16} {'-'*10}")
-            for col, info in categorical.items():
+            for col, info in hi_card_cat.items():
                 print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['new_category_ratio']:<16.6f} {self._psi_severity(info['psi'])}")
 
         if other:
             print(f"\n  [Other]")
-            print(f"  {'Column':<38} {'Type':<22} {'p-value (BH)':<14} {'PSI':<10} {'Severity'}")
+            print(f"  {'Column':<38} {'Type':<22} {'p-value':<14} {'PSI':<10} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*14} {'-'*10} {'-'*10}")
             for col, info in other.items():
                 print(f"  {col:<38} {info['type']:<22} {info['p_value']:<14.6f} {info['psi']:<10.6f} {self._psi_severity(info['psi'])}")
@@ -93,7 +102,7 @@ class RobustReporter(BaseReporter):
 
     def _print_temporal_table(self, full_report: dict, drifted: dict):
         print(f"\n  📅 Full Timeline Drift  ({len(drifted)} / {len(full_report)} features drifted)")
-        print(f"     Each month compared against train baseline (leave-one-out for train months)")
+        print(f"     Each month compared against first reference month(s) of training")
 
         if not full_report:
             print("     (no data)")

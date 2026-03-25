@@ -13,12 +13,17 @@ Output structure is identical to before so DriftMitigator needs no changes.
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.cluster.hierarchy import linkage, fcluster
+from scipy.spatial.distance import squareform
 from data_loader import DataLoader
 
 
 class DriftDetectorV1:
-    def __init__(self, alpha: float = 0.05):
+    def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05):
         self.alpha = alpha
+        self.min_psi = min_psi                                  # minimum PSI for a flag to count as practical drift
+        self.min_drifted_months = min_drifted_months            # min train months that must differ from test to flag drift
+        self.regime_psi_threshold = regime_psi_threshold        # PSI distance threshold for separating months into regimes
 
         # drift_report: { col -> {type, p_value, psi, drift} }
         #   Answers: "which features drifted between train and test?"
@@ -64,7 +69,6 @@ class DriftDetectorV1:
         # Identify which months belong to train vs test
         is_test_map  = combined.groupby("month_idx")["__is_test__"].max()
         train_months = [m for m in months if is_test_map[m] == 0]
-        test_months  = [m for m in months if is_test_map[m] == 1]
 
         train_df = combined[combined["__is_test__"] == 0]
 
@@ -88,33 +92,32 @@ class DriftDetectorV1:
         # ── 2. Temporal report — each month vs train baseline (leave-one-out) ──
         self._create_temporal_report(combined, months, train_months, train_df, cols)
 
-        # ── 3. Drift report — each test month vs full train baseline ──────────
-        self._create_drift_report(combined, test_months, train_df, cols)
+        # ── 3. Regime detection — cluster months by distribution similarity ───
+        self._detect_regimes(combined, months, cols)
 
-        # ── 4. Per-train-month similarity vs full test distribution ──────────
+        # ── 4. Drift report — each train month vs full test distribution ────────
+        self._create_drift_report(combined, train_df, cols)
+
+        # ── 5. Per-train-month similarity vs full test distribution ──────────
         self._create_train_month_similarity_report(combined, train_months, cols)
 
         return self.drift_report, self.temporal_report, self.train_month_similarity
 
     def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
         """
-        Compares every month (train + test) against the train baseline.
-        For train months, uses leave-one-out (excludes that month from baseline)
-        to avoid comparing a distribution partly against itself.
+        Compares every month against the full dataset leave-one-out baseline
+        (all months combined except the one being tested, including test months).
+        This identifies months that look unusual relative to the entire timeline,
+        without anchoring to any fixed reference window.
         Stores per-month breakdown in each feature entry under "monthly".
         Top-level p_value/psi/drift remain for mitigator compatibility.
         """
-        # Collect raw per-month results per feature
         col_monthly = {}  # { col: { month_label: result_dict } }
 
         for m in months:
             label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
             month_data = combined[combined["month_idx"] == m]
-
-            if m in train_months:
-                baseline = train_df[train_df["month_idx"] != m]
-            else:
-                baseline = train_df
+            baseline   = combined[combined["month_idx"] != m]  # full dataset leave-one-out
 
             if len(baseline) == 0:
                 continue
@@ -132,10 +135,10 @@ class DriftDetectorV1:
                 if col in tmp:
                     col_monthly.setdefault(col, {})[label] = tmp[col]
 
-        # Flag each month using raw p-value directly — no BH here
+        # Flag each month: both statistically significant AND practically meaningful
         for col, monthly in col_monthly.items():
             for label, result in monthly.items():
-                result["drift"] = bool(result["p_value"] < self.alpha)
+                result["drift"] = bool(result["p_value"] < self.alpha and result["psi"] > self.min_psi)
 
         # Build temporal_report entries
         for col, monthly in col_monthly.items():
@@ -158,48 +161,166 @@ class DriftDetectorV1:
 
             self.temporal_report[col] = entry
 
-    def _create_drift_report(self, combined: pd.DataFrame, test_months: list, train_df: pd.DataFrame, cols: list):
+    def _create_drift_report(self, combined: pd.DataFrame, train_df: pd.DataFrame, cols: list):
         """
-        Builds drift_report by comparing each test month against the full train baseline.
-        Runs KS (numeric) or Chi² (categorical) per feature, then BH-corrects across all
-        test months so we don't get false positives from testing many months at once.
-        A feature is flagged if it drifted in *any* test month.
+        Builds drift_report by comparing each individual train month against the full test
+        distribution. A feature is flagged only if the MAJORITY of train months look different
+        from test (median PSI > min_psi). This avoids the full-train-baseline problem where
+        mixing pre/post-shift months dilutes or inverts the signal.
+
+        drift_report entry:
+          psi              — median PSI across train months vs test (primary drift signal)
+          max_psi          — worst-case train month vs test
+          drifted_train_months / total_train_months — how many months drove the flag
         """
-        test_month_reports = {}
-        for m in test_months:
-            test_month_data = combined[combined["month_idx"] == m]
-            key = ("train_baseline", m)
-            test_month_reports[key] = {}
+        test_df = combined[combined["__is_test__"] == 1]
+        train_month_idxs = sorted(train_df["month_idx"].unique())
+        n_months = len(train_month_idxs)
+
+        col_data = {}  # col -> {psi_list, p_list, type, optional extra lists}
+
+        for m in train_month_idxs:
+            month_data = train_df[train_df["month_idx"] == m]
             for col in cols:
-                a = train_df[col].dropna()
-                b = test_month_data[col].dropna()
+                a = month_data[col].dropna()
+                b = test_df[col].dropna()
+                if len(a) == 0 or len(b) == 0:
+                    continue
+                tmp = {}
                 if pd.api.types.is_numeric_dtype(a):
-                    self._ks_test(col, a, b, test_month_reports[key])
+                    self._ks_test(col, a, b, tmp)
                 else:
-                    self._chi_square_test(col, a, b, test_month_reports[key])
-        self._aggregate(list(test_month_reports.keys()), self.drift_report, test_month_reports)
+                    self._chi_square_test(col, a, b, tmp)
+                if col in tmp:
+                    d = col_data.setdefault(col, {"psi_list": [], "p_list": [], "type": tmp[col]["type"]})
+                    d["psi_list"].append(tmp[col]["psi"])
+                    d["p_list"].append(tmp[col]["p_value"])
+                    for k in ("wasserstein", "new_category_ratio", "tvd"):
+                        if k in tmp[col]:
+                            d.setdefault(k + "_list", []).append(tmp[col][k])
+                    if "majority_class_switch" in tmp[col]:
+                        d.setdefault("majority_class_switch_list", []).append(tmp[col]["majority_class_switch"])
+
+        for col, data in col_data.items():
+            psi_arr = np.array(data["psi_list"])
+            p_arr   = np.array(data["p_list"])
+            median_psi = float(np.median(psi_arr))
+            max_psi    = float(np.max(psi_arr))
+
+            # Flag drift if at least 2 train months differ from test
+            drifted_count = int(np.sum((p_arr < self.alpha) & (psi_arr > self.min_psi)))
+            drift = drifted_count >= self.min_drifted_months
+
+            entry = {
+                "type":                 data["type"],
+                "p_value":              round(float(np.min(p_arr)), 6),
+                "psi":                  round(median_psi, 6),
+                "max_psi":              round(max_psi, 6),
+                "drift":                drift,
+                "drifted_train_months": drifted_count,
+                "total_train_months":   n_months,
+            }
+            for k in ("wasserstein", "new_category_ratio", "tvd"):
+                if k + "_list" in data:
+                    entry[k] = round(float(np.max(data[k + "_list"])), 6)
+            if "majority_class_switch_list" in data:
+                entry["majority_class_switch"] = any(data["majority_class_switch_list"])
+            self.drift_report[col] = entry
 
     def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
         """
-        Builds train_month_similarity by comparing each train month against the full test set.
-        Averages KS p-values across all numeric features — higher average p-value means the
-        train month's distributions are closer to test (less drift). This score is used
-        downstream to up-weight train months that resemble the test environment.
+        Builds train_month_similarity by comparing each train month against the full test
+        distribution across ALL features (numeric + categorical) using PSI.
+        Lower overall PSI = more similar to test = better training data for this environment.
         """
-        test_df      = combined[combined["__is_test__"] == 1]
-        numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(combined[c])]
+        test_df = combined[combined["__is_test__"] == 1]
 
         for m in train_months:
             month_data = combined[combined["month_idx"] == m]
-            p_values   = []
-            for col in numeric_cols:
+            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+
+            psi_values = []
+            for col in cols:
                 a = month_data[col].dropna()
                 b = test_df[col].dropna()
                 if len(a) > 0 and len(b) > 0:
-                    _, p = stats.ks_2samp(a, b)
-                    p_values.append(p)
-            label = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
-            self.train_month_similarity[label] = round(float(np.mean(p_values)), 6) if p_values else float("nan")
+                    psi_values.append(self._distribution_distance(a, b))
+
+            self.train_month_similarity[label] = round(float(np.mean(psi_values)), 6) if psi_values else float("nan")
+
+    def _detect_regimes(self, combined: pd.DataFrame, months: list, cols: list):
+        """
+        For each feature, builds a pairwise PSI matrix across all months and uses
+        hierarchical clustering to group months into distinct distribution regimes.
+
+        Adds a 'regimes' key to each temporal_report entry:
+          n_regimes  — number of distinct distribution states found
+          pattern    — 'stable' | 'step shift' | 'cyclical' | 'complex'
+          assignment — { month_label: regime_id }
+        """
+        month_labels = [
+            DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            for m in months
+        ]
+        n = len(months)
+
+        for col in cols:
+            # ── Build pairwise PSI matrix ─────────────────────────────────────
+            psi_matrix = np.zeros((n, n))
+            for i, m1 in enumerate(months):
+                for j, m2 in enumerate(months):
+                    if i >= j:
+                        continue
+                    a = combined[combined["month_idx"] == m1][col].dropna()
+                    b = combined[combined["month_idx"] == m2][col].dropna()
+                    if len(a) == 0 or len(b) == 0:
+                        continue
+                    dist = self._distribution_distance(a, b)
+                    psi_matrix[i][j] = dist
+                    psi_matrix[j][i] = dist
+
+            # ── Cluster months by PSI distance ────────────────────────────────
+            condensed = squareform(psi_matrix)
+            if condensed.max() < self.regime_psi_threshold:
+                # All months look alike — single stable regime
+                regime_info = {
+                    "n_regimes":  1,
+                    "pattern":    "stable",
+                    "assignment": {label: 1 for label in month_labels},
+                }
+            else:
+                Z      = linkage(condensed, method="average")
+                labels = fcluster(Z, t=self.regime_psi_threshold, criterion="distance")
+                n_regimes = len(set(labels))
+                assignment = {month_labels[i]: int(labels[i]) for i in range(n)}
+
+                # ── Classify the drift pattern ────────────────────────────────
+                if n_regimes == 1:
+                    pattern = "stable"
+                elif n_regimes == 2:
+                    r_indices = {}
+                    for i, lbl in enumerate(labels):
+                        r_indices.setdefault(lbl, []).append(i)
+                    # Step shift = both regimes are contiguous blocks in time
+                    def is_contiguous(idxs):
+                        s = sorted(idxs)
+                        return s == list(range(s[0], s[-1] + 1))
+                    if all(is_contiguous(idxs) for idxs in r_indices.values()):
+                        pattern = "step shift"
+                    else:
+                        pattern = "cyclical"
+                else:
+                    pattern = "complex"
+
+                regime_info = {
+                    "n_regimes":  n_regimes,
+                    "pattern":    pattern,
+                    "assignment": assignment,
+                }
+
+            # Attach to temporal_report if the feature exists there
+            if col in self.temporal_report:
+                self.temporal_report[col]["regimes"] = regime_info
 
     # ── Aggregation ───────────────────────────────────────────────────────────
 
@@ -228,14 +349,19 @@ class DriftDetectorV1:
                 "type":    results[best_idx]["type"],
                 "p_value": round(min_adj_p, 6),
                 "psi":     max_psi,
-                "drift":   min_adj_p < self.alpha,
+                "drift":   min_adj_p < self.alpha and max_psi > self.min_psi,
             }
             # Numerical extra: worst-case Wasserstein distance across all pairs
             if any("wasserstein" in r for r in results):
                 entry["wasserstein"] = round(float(max(r.get("wasserstein", 0) for r in results)), 6)
-            # Categorical extra: worst-case new category ratio across all pairs
+            # High-cardinality categorical extra: worst-case new category ratio
             if any("new_category_ratio" in r for r in results):
                 entry["new_category_ratio"] = round(float(max(r.get("new_category_ratio", 0) for r in results)), 6)
+            # Low-cardinality categorical extras: TVD + majority class switch
+            if any("tvd" in r for r in results):
+                entry["tvd"] = round(float(max(r.get("tvd", 0) for r in results)), 6)
+            if any("majority_class_switch" in r for r in results):
+                entry["majority_class_switch"] = any(r.get("majority_class_switch", False) for r in results)
             report[col] = entry
 
     def _bh_correct(self, p_values: np.ndarray) -> np.ndarray:
@@ -278,6 +404,25 @@ class DriftDetectorV1:
         b_pct = np.where(b_counts == 0, 1e-8, b_counts / b_counts.sum())
         return round(float(np.sum((b_pct - a_pct) * np.log(b_pct / a_pct))), 6)
 
+    def _compute_tvd(self, a: pd.Series, b: pd.Series) -> float:
+        """Total Variation Distance — sum of absolute probability differences / 2.
+        Better than PSI for low-cardinality categoricals where log-ratio compression
+        understates the severity of majority class switches."""
+        cats  = set(a.unique()) | set(b.unique())
+        a_pct = a.value_counts(normalize=True)
+        b_pct = b.value_counts(normalize=True)
+        return round(float(sum(abs(a_pct.get(c, 0) - b_pct.get(c, 0)) for c in cats) / 2), 6)
+
+    def _distribution_distance(self, a: pd.Series, b: pd.Series) -> float:
+        """Routes to TVD for low-cardinality categoricals (≤5 unique values),
+        PSI for everything else."""
+        if pd.api.types.is_numeric_dtype(a):
+            return self._compute_psi(a, b)
+        n_unique = len(set(a.unique()) | set(b.unique()))
+        if n_unique <= 5:
+            return self._compute_tvd(a, b)
+        return self._compute_psi(a, b)
+
     def _ks_test(self, col, a, b, report):
         _, p = stats.ks_2samp(a, b)
         report[col] = {
@@ -296,21 +441,37 @@ class DriftDetectorV1:
         if a_counts.sum() == 0 or b_counts.sum() == 0:
             return
 
-        # New category ratio: proportion of values in b that were never seen in a
-        known_cats        = set(a.unique())
+        known_cats         = set(a.unique())
         new_category_ratio = round(float((~b.isin(known_cats)).mean()), 6)
 
-        b_counts = b_counts / b_counts.sum() * a_counts.sum()
-        b_counts = np.maximum(b_counts, 1e-10)
+        b_counts_scaled = b_counts / b_counts.sum() * a_counts.sum()
+        b_counts_scaled = np.maximum(b_counts_scaled, 1e-10)
 
-        _, p = stats.chisquare(f_obs=a_counts, f_exp=b_counts)
-        report[col] = {
-            "type":               "categorical (Chi²)",
-            "p_value":            round(p, 6),
-            "psi":                self._compute_psi(a, b),
-            "new_category_ratio": new_category_ratio,
-            "drift":              p < self.alpha,
-        }
+        _, p = stats.chisquare(f_obs=a_counts, f_exp=b_counts_scaled)
+
+        # Low-cardinality (≤5 categories): use TVD as primary severity metric and
+        # flag majority class switches, which PSI systematically understates.
+        if len(cats) <= 5:
+            tvd              = self._compute_tvd(a, b)
+            a_majority       = a.value_counts().index[0]
+            b_majority       = b.value_counts().index[0]
+            majority_switch  = bool(a_majority != b_majority)
+            report[col] = {
+                "type":                "categorical (TVD)",
+                "p_value":             round(p, 6),
+                "psi":                 tvd,          # TVD stored in psi so downstream gates work
+                "tvd":                 tvd,
+                "majority_class_switch": majority_switch,
+                "drift":               p < self.alpha,
+            }
+        else:
+            report[col] = {
+                "type":               "categorical (Chi²)",
+                "p_value":            round(p, 6),
+                "psi":                self._compute_psi(a, b),
+                "new_category_ratio": new_category_ratio,
+                "drift":              p < self.alpha,
+            }
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
