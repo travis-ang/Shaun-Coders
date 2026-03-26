@@ -256,8 +256,8 @@ class DriftDetectorV1:
                     psi_values.append(tmp[col]["psi"])
 
             self.train_month_similarity[label] = {
-                "avg_p_value": round(float(np.mean(p_values)),   6) if p_values  else float("nan"),
-                "avg_psi":     round(float(np.mean(psi_values)), 6) if psi_values else float("nan"),
+                "avg_p_value": round(float(np.nanmean(p_values)),   6) if p_values  else float("nan"),
+                "avg_psi":     round(float(np.nanmean(psi_values)), 6) if psi_values else float("nan"),
             }
 
     def _detect_regimes(self, combined: pd.DataFrame, months: list, cols: list):
