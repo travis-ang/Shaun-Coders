@@ -105,25 +105,22 @@ class DriftDetectorV1:
 
     def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
         """
-        Compares every month against the full dataset leave-one-out baseline
-        (all months combined except the one being tested, including test months).
-        This identifies months that look unusual relative to the entire timeline,
-        without anchoring to any fixed reference window.
+        Compares every month (except the first) against the first month as a fixed baseline.
+        This tracks how each feature changes over time relative to the starting distribution.
         Stores per-month breakdown in each feature entry under "monthly".
         Top-level p_value/psi/drift remain for mitigator compatibility.
         """
         col_monthly = {}  # { col: { month_label: result_dict } }
 
-        for m in months:
+        first_month     = months[0]
+        baseline_data   = combined[combined["month_idx"] == first_month]
+
+        for m in months[1:]:
             label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
             month_data = combined[combined["month_idx"] == m]
-            baseline   = combined[combined["month_idx"] != m]  # full dataset leave-one-out
-
-            if len(baseline) == 0:
-                continue
 
             for col in cols:
-                a = baseline[col].dropna()
+                a = baseline_data[col].dropna()
                 b = month_data[col].dropna()
                 if len(a) == 0 or len(b) == 0:
                     continue
@@ -354,14 +351,9 @@ class DriftDetectorV1:
             # Numerical extra: worst-case Wasserstein distance across all pairs
             if any("wasserstein" in r for r in results):
                 entry["wasserstein"] = round(float(max(r.get("wasserstein", 0) for r in results)), 6)
-            # High-cardinality categorical extra: worst-case new category ratio
+            # Categorical extra: worst-case new category ratio
             if any("new_category_ratio" in r for r in results):
                 entry["new_category_ratio"] = round(float(max(r.get("new_category_ratio", 0) for r in results)), 6)
-            # Low-cardinality categorical extras: TVD + majority class switch
-            if any("tvd" in r for r in results):
-                entry["tvd"] = round(float(max(r.get("tvd", 0) for r in results)), 6)
-            if any("majority_class_switch" in r for r in results):
-                entry["majority_class_switch"] = any(r.get("majority_class_switch", False) for r in results)
             report[col] = entry
 
     def _bh_correct(self, p_values: np.ndarray) -> np.ndarray:

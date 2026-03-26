@@ -102,7 +102,7 @@ class RobustReporter(BaseReporter):
 
     def _print_temporal_table(self, full_report: dict, drifted: dict):
         print(f"\n  📅 Full Timeline Drift  ({len(drifted)} / {len(full_report)} features drifted)")
-        print(f"     Each month compared against first reference month(s) of training")
+        print(f"     Each month compared against the first month as a fixed baseline")
 
         if not full_report:
             print("     (no data)")
@@ -131,7 +131,7 @@ class RobustReporter(BaseReporter):
                 for month, mv in drifted_months.items():
                     print(
                         f"  │  {month:<10} {mv['p_value']:<16.6f} {mv['psi']:<12.6f}"
-                        f" {mv.get('wasserstein', 0):<16.6f} {self._psi_severity(mv['psi'])}"
+                        f" {mv.get('wasserstein', 0):<16.6f} {self._psi_severity(mv['psi'], mv['type'])}"
                     )
             else:
                 print(f"  │  {'Month':<10} {'p-value (BH)':<16} {'PSI':<12} {'New Cat Ratio':<16} {'Severity'}")
@@ -139,7 +139,7 @@ class RobustReporter(BaseReporter):
                 for month, mv in drifted_months.items():
                     print(
                         f"  │  {month:<10} {mv['p_value']:<16.6f} {mv['psi']:<12.6f}"
-                        f" {mv.get('new_category_ratio', 0):<16.6f} {self._psi_severity(mv['psi'])}"
+                        f" {mv.get('new_category_ratio', 0):<16.6f} {self._psi_severity(mv['psi'], mv['type'])}"
                     )
 
             print(f"  └{'─'*91}")

@@ -25,7 +25,7 @@ class BaseReporter:
             print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in drifted.items():
-                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'], info['type'])}")
 
         # Temporal drift
         print(f"\n  📅 Full Timeline Drift  ({len(temporal_drifted)} / {len(temporal_report)} features drifted)")
@@ -35,7 +35,7 @@ class BaseReporter:
             print(f"\n  {'Column':<38} {'Type':<22} {'p-value':<12} {'PSI':<8} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*12} {'-'*8} {'-'*10}")
             for col, info in temporal_drifted.items():
-                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<12} {info['psi']:<8} {self._psi_severity(info['psi'], info['type'])}")
 
         # Per-train-month similarity
         if train_month_similarity:
@@ -68,12 +68,16 @@ class BaseReporter:
                 print(f"  {col:<38} {method}")
         print(f"\n{DIVIDER}")
 
-    def _psi_severity(self, psi: float) -> str:
-        if psi < 0.1:
+    def _psi_severity(self, psi: float, feature_type: str = "") -> str:
+        if psi < 0.05:
+            return "very low"
+        elif psi < 0.1:
             return "low"
-        elif psi < 0.25:
+        elif psi < 0.2:
             return "moderate"
-        return "high"
+        elif psi < 0.25:
+            return "high"
+        return "very high"
 
     def print_runtime(self, drift_elapsed: float, mitigation_elapsed: float):
         print(f"\n{DIVIDER}")
