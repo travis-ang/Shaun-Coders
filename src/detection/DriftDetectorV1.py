@@ -42,10 +42,12 @@ class DriftDetectorV1:
         #   Used as input to build drift_report and temporal_report — not consumed directly downstream.
         self.monthly_report = {}
 
-        # train_month_similarity: { month_name -> avg_ks_p_value }
+        # train_month_similarity: { month_name -> {avg_p_value, avg_psi} }
         #   Answers: "which train months look most like the test distribution?"
-        #   Higher score = more similar to test. Used to weight training samples
-        #   so that recent, test-like months contribute more to the model.
+        #   avg_p_value: average p-value across all features (KS for numeric, Chi-sq for categorical).
+        #     Higher = fail to reject similarity = more test-like train month.
+        #   avg_psi: average PSI across all features. Lower = more similar to test.
+        #   Used to weight training samples so that test-like months contribute more.
         self.train_month_similarity = {}
 
     # ── Main entry point ───────────────────────────────────────────────────────
@@ -227,8 +229,9 @@ class DriftDetectorV1:
     def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
         """
         Builds train_month_similarity by comparing each train month against the full test
-        distribution across ALL features (numeric + categorical) using PSI.
-        Lower overall PSI = more similar to test = better training data for this environment.
+        distribution across ALL features using p-values from KS test (numeric) and
+        Chi-square test (categorical).
+        Higher average p-value = distributions are more similar = better training data.
         """
         test_df = combined[combined["__is_test__"] == 1]
 
@@ -236,14 +239,26 @@ class DriftDetectorV1:
             month_data = combined[combined["month_idx"] == m]
             label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
 
+            p_values  = []
             psi_values = []
             for col in cols:
                 a = month_data[col].dropna()
                 b = test_df[col].dropna()
-                if len(a) > 0 and len(b) > 0:
-                    psi_values.append(self._distribution_distance(a, b))
+                if len(a) == 0 or len(b) == 0:
+                    continue
+                tmp = {}
+                if pd.api.types.is_numeric_dtype(a):
+                    self._ks_test(col, a, b, tmp)
+                else:
+                    self._chi_square_test(col, a, b, tmp)
+                if col in tmp:
+                    p_values.append(tmp[col]["p_value"])
+                    psi_values.append(tmp[col]["psi"])
 
-            self.train_month_similarity[label] = round(float(np.mean(psi_values)), 6) if psi_values else float("nan")
+            self.train_month_similarity[label] = {
+                "avg_p_value": round(float(np.mean(p_values)),   6) if p_values  else float("nan"),
+                "avg_psi":     round(float(np.mean(psi_values)), 6) if psi_values else float("nan"),
+            }
 
     def _detect_regimes(self, combined: pd.DataFrame, months: list, cols: list):
         """
