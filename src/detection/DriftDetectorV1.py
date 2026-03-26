@@ -137,7 +137,8 @@ class DriftDetectorV1:
         # Flag each month: both statistically significant AND practically meaningful
         for col, monthly in col_monthly.items():
             for label, result in monthly.items():
-                result["drift"] = bool(result["p_value"] < self.alpha and result["psi"] > self.min_psi)
+                result["drift"]    = bool(result["p_value"] < self.alpha and result["psi"] > self.min_psi)
+                result["severity"] = self._psi_severity(result["psi"])
 
         # Build temporal_report entries
         for col, monthly in col_monthly.items():
@@ -147,11 +148,12 @@ class DriftDetectorV1:
             max_psi   = round(float(max(monthly[l]["psi"] for l in labels)), 6)
 
             entry = {
-                "type":    monthly[best_lbl]["type"],
-                "p_value": monthly[best_lbl]["p_value"],
-                "psi":     max_psi,
-                "drift":   any_drift,
-                "monthly": monthly,
+                "type":     monthly[best_lbl]["type"],
+                "p_value":  monthly[best_lbl]["p_value"],
+                "psi":      max_psi,
+                "drift":    any_drift,
+                "severity": self._psi_severity(max_psi),
+                "monthly":  monthly,
             }
             if "wasserstein" in monthly[best_lbl]:
                 entry["wasserstein"] = round(float(max(monthly[l].get("wasserstein", 0) for l in labels)), 6)
@@ -216,6 +218,7 @@ class DriftDetectorV1:
                 "psi":                  round(median_psi, 6),
                 "max_psi":              round(max_psi, 6),
                 "drift":                drift,
+                "severity":             self._psi_severity(round(median_psi, 6)),
                 "drifted_train_months": drifted_count,
                 "total_train_months":   n_months,
             }
@@ -255,9 +258,11 @@ class DriftDetectorV1:
                     p_values.append(tmp[col]["p_value"])
                     psi_values.append(tmp[col]["psi"])
 
+            avg_p = round(float(np.nanmean(p_values)),   6) if p_values  else float("nan")
             self.train_month_similarity[label] = {
-                "avg_p_value": round(float(np.nanmean(p_values)),   6) if p_values  else float("nan"),
+                "avg_p_value": avg_p,
                 "avg_psi":     round(float(np.nanmean(psi_values)), 6) if psi_values else float("nan"),
+                "signal":      self._similarity_signal(avg_p),
             }
 
     def _detect_regimes(self, combined: pd.DataFrame, months: list, cols: list):
@@ -479,6 +484,31 @@ class DriftDetectorV1:
                 "new_category_ratio": new_category_ratio,
                 "drift":              p < self.alpha,
             }
+
+    # ── Severity / signal helpers ─────────────────────────────────────────────
+
+    @staticmethod
+    def _psi_severity(psi: float) -> str:
+        if psi < 0.05:
+            return "very low"
+        elif psi < 0.1:
+            return "low"
+        elif psi < 0.2:
+            return "moderate"
+        elif psi < 0.25:
+            return "high"
+        return "very high"
+
+    @staticmethod
+    def _similarity_signal(avg_p_value: float) -> str:
+        import math
+        if math.isnan(avg_p_value):
+            return "insufficient data"
+        elif avg_p_value > 0.1:
+            return "similar"
+        elif avg_p_value > 0.05:
+            return "moderate drift"
+        return "dissimilar"
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
