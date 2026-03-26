@@ -39,19 +39,24 @@ class Reporter:
 
         # Per-train-month similarity
         if train_month_similarity:
-            print(f"\n  📈 Train Month Similarity to Test Distribution  (avg KS p-value, higher = more similar)")
-            print(f"\n  {'Month':<10} {'Similarity Score':<20} {'Signal'}")
-            print(f"  {'-'*10} {'-'*20} {'-'*15}")
-            for month, score in sorted(train_month_similarity.items()):
-                if score != score:  # nan check
+            print(f"\n  📈 Train Month Similarity to Test Distribution")
+            print(f"     p-value: higher = more similar  |  PSI: lower = more similar")
+            print(f"\n  {'Month':<10} {'Avg p-value':<16} {'Avg PSI':<12} {'Signal'}")
+            print(f"  {'-'*10} {'-'*16} {'-'*12} {'-'*15}")
+            for month, entry in sorted(train_month_similarity.items()):
+                p_val = entry.get("avg_p_value", float("nan"))
+                psi   = entry.get("avg_psi",     float("nan"))
+                if p_val != p_val:  # nan check
                     signal = "insufficient data"
-                elif score >= 0.5:
+                elif p_val >= 0.5:
                     signal = "similar"
-                elif score >= 0.1:
+                elif p_val >= 0.1:
                     signal = "moderate drift"
                 else:
                     signal = "dissimilar"
-                print(f"  {month:<10} {score:<20.6f} {signal}")
+                p_str  = f"{p_val:.6f}" if p_val == p_val else "nan"
+                psi_str = f"{psi:.6f}"  if psi  == psi  else "nan"
+                print(f"  {month:<10} {p_str:<16} {psi_str:<12} {signal}")
 
         # Mitigation
         print(f"\n  🛠️  Mitigation Applied:")
