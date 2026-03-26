@@ -23,19 +23,27 @@ class RobustReporter(BaseReporter):
         self._print_temporal_table(temporal_report, temporal_drifted)
 
         if train_month_similarity:
-            print(f"\n  📈 Train Month Similarity to Test Distribution  (avg PSI across all features, lower = more similar)")
-            print(f"\n  {'Month':<10} {'Avg PSI vs Test':<20} {'Signal'}")
-            print(f"  {'-'*10} {'-'*20} {'-'*15}")
+            print(f"\n  📈 Train Month Similarity to Test Distribution")
+            print(f"\n  {'Month':<10} {'Avg P-Value':<16} {'Avg PSI':<16} {'Signal'}")
+            print(f"  {'-'*10} {'-'*16} {'-'*16} {'-'*15}")
             for month, score in sorted(train_month_similarity.items()):
-                if score != score:
+                if isinstance(score, dict):
+                    p_val = score.get("avg_p_value", float("nan"))
+                    psi   = score.get("avg_psi", float("nan"))
+                else:
+                    p_val = score
+                    psi   = float("nan")
+                if p_val != p_val:
                     signal = "insufficient data"
-                elif score < 0.05:
+                elif p_val > 0.1:
                     signal = "similar"
-                elif score < 0.15:
+                elif p_val > 0.05:
                     signal = "moderate drift"
                 else:
                     signal = "dissimilar"
-                print(f"  {month:<10} {score:<20.6f} {signal}")
+                p_str  = f"{p_val:.6f}" if p_val == p_val else "nan"
+                psi_str = f"{psi:.6f}"  if psi  == psi  else "nan"
+                print(f"  {month:<10} {p_str:<16} {psi_str:<16} {signal}")
 
         print(f"\n{DIVIDER}")
 
