@@ -33,14 +33,7 @@ class RobustReporter(BaseReporter):
                 else:
                     p_val = score
                     psi   = float("nan")
-                if p_val != p_val:
-                    signal = "insufficient data"
-                elif p_val > 0.1:
-                    signal = "similar"
-                elif p_val > 0.05:
-                    signal = "moderate drift"
-                else:
-                    signal = "dissimilar"
+                signal = score.get("signal", "insufficient data") if isinstance(score, dict) else "insufficient data"
                 p_str  = f"{p_val:.6f}" if p_val == p_val else "nan"
                 psi_str = f"{psi:.6f}"  if psi  == psi  else "nan"
                 print(f"  {month:<10} {p_str:<16} {psi_str:<16} {signal}")
@@ -82,7 +75,7 @@ class RobustReporter(BaseReporter):
             print(f"  {'Column':<38} {'p-value':<14} {'PSI':<10} {'Wasserstein':<14} {'Severity'}")
             print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*14} {'-'*10}")
             for col, info in numerical.items():
-                print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['wasserstein']:<14.6f} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['wasserstein']:<14.6f} {info['severity']}")
 
         if low_card_cat:
             print(f"\n  [Categorical low-cardinality — TVD]")
@@ -90,21 +83,21 @@ class RobustReporter(BaseReporter):
             print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*18} {'-'*10}")
             for col, info in low_card_cat.items():
                 switch = "YES ⚠" if info.get("majority_class_switch") else "no"
-                print(f"  {col:<38} {info['p_value']:<14.6f} {info['tvd']:<10.6f} {switch:<18} {self._psi_severity(info['tvd'])}")
+                print(f"  {col:<38} {info['p_value']:<14.6f} {info['tvd']:<10.6f} {switch:<18} {info['severity']}")
 
         if hi_card_cat:
             print(f"\n  [Categorical high-cardinality — Chi² test]")
             print(f"  {'Column':<38} {'p-value':<14} {'PSI':<10} {'New Cat Ratio':<16} {'Severity'}")
             print(f"  {'-'*38} {'-'*14} {'-'*10} {'-'*16} {'-'*10}")
             for col, info in hi_card_cat.items():
-                print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['new_category_ratio']:<16.6f} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['new_category_ratio']:<16.6f} {info['severity']}")
 
         if other:
             print(f"\n  [Other]")
             print(f"  {'Column':<38} {'Type':<22} {'p-value':<14} {'PSI':<10} {'Severity'}")
             print(f"  {'-'*38} {'-'*22} {'-'*14} {'-'*10} {'-'*10}")
             for col, info in other.items():
-                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<14.6f} {info['psi']:<10.6f} {self._psi_severity(info['psi'])}")
+                print(f"  {col:<38} {info['type']:<22} {info['p_value']:<14.6f} {info['psi']:<10.6f} {info['severity']}")
 
     # ── Temporal table (per-feature, per-month breakdown) ────────────────────
 
@@ -139,7 +132,7 @@ class RobustReporter(BaseReporter):
                 for month, mv in drifted_months.items():
                     print(
                         f"  │  {month:<10} {mv['p_value']:<16.6f} {mv['psi']:<12.6f}"
-                        f" {mv.get('wasserstein', 0):<16.6f} {self._psi_severity(mv['psi'], mv['type'])}"
+                        f" {mv.get('wasserstein', 0):<16.6f} {mv['severity']}"
                     )
             else:
                 print(f"  │  {'Month':<10} {'p-value (BH)':<16} {'PSI':<12} {'New Cat Ratio':<16} {'Severity'}")
@@ -147,7 +140,7 @@ class RobustReporter(BaseReporter):
                 for month, mv in drifted_months.items():
                     print(
                         f"  │  {month:<10} {mv['p_value']:<16.6f} {mv['psi']:<12.6f}"
-                        f" {mv.get('new_category_ratio', 0):<16.6f} {self._psi_severity(mv['psi'], mv['type'])}"
+                        f" {mv.get('new_category_ratio', 0):<16.6f} {mv['severity']}"
                     )
 
             print(f"  └{'─'*91}")
