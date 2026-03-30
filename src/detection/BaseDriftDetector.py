@@ -13,9 +13,6 @@ Output structure is identical to before so DriftMitigator needs no changes.
 import numpy as np
 import pandas as pd
 from scipy import stats
-from data_loader import DataLoader
-
-
 class BaseDriftDetector:
     def __init__(self, alpha: float = 0.05):
         self.alpha                  = alpha
@@ -23,6 +20,7 @@ class BaseDriftDetector:
         self.temporal_report        = {}   # rolling within train months
         self.monthly_report         = {}   # detailed: (m_prev, m_curr) -> {col: result}
         self.train_month_similarity = {}   # train month -> avg KS p-value vs test dist
+        self._idx_to_label          = {}
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
@@ -35,6 +33,13 @@ class BaseDriftDetector:
             return self.drift_report, self.temporal_report, self.train_month_similarity
 
         combined = combined_df.sort_values("month_idx").reset_index(drop=True)
+
+        if "Month" in combined.columns:
+            self._idx_to_label = (
+                combined.drop_duplicates("month_idx")
+                .set_index("month_idx")["Month"]
+                .to_dict()
+            )
         months   = sorted(combined["month_idx"].unique())
 
         cols = [
@@ -116,7 +121,7 @@ class BaseDriftDetector:
                 if len(a) > 0 and len(b) > 0:
                     _, p = stats.ks_2samp(a, b)
                     p_values.append(p)
-            label = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            label = self._idx_to_label.get(m, str(m))
             self.train_month_similarity[label] = round(float(np.mean(p_values)), 6) if p_values else float("nan")
 
     # ── Aggregation ───────────────────────────────────────────────────────────
