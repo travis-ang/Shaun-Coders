@@ -19,11 +19,12 @@ from data_loader import DataLoader
 
 
 class DriftDetectorV1:
-    def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05):
+    def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05, max_categorical_cardinality: int = 10):
         self.alpha = alpha
         self.min_psi = min_psi                                  # minimum PSI for a flag to count as practical drift
         self.min_drifted_months = min_drifted_months            # min train months that must differ from test to flag drift
         self.regime_psi_threshold = regime_psi_threshold        # PSI distance threshold for separating months into regimes
+        self.max_categorical_cardinality = max_categorical_cardinality
 
         # drift_report: { col -> {type, p_value, psi, drift} }
         #   Answers: "which features drifted between train and test?"
@@ -66,6 +67,7 @@ class DriftDetectorV1:
         cols = [
             c for c in combined.columns
             if c not in ignore_cols + ["month_idx", "__is_test__"]
+            and self._is_driftable(combined[c])
         ]
 
         # Identify which months belong to train vs test
@@ -425,6 +427,13 @@ class DriftDetectorV1:
         b_pct = b.value_counts(normalize=True)
         return round(float(sum(abs(a_pct.get(c, 0) - b_pct.get(c, 0)) for c in cats) / 2), 6)
 
+    def _frequency_encode(self, a: pd.Series, b: pd.Series):
+        """Encode categorical series by reference (a) frequencies.
+        Unseen categories in b get frequency 0 (worst-case novelty signal).
+        """
+        freq_map = a.value_counts(normalize=True).to_dict()
+        return a.map(freq_map).fillna(0.0), b.map(freq_map).fillna(0.0)
+
     def _distribution_distance(self, a: pd.Series, b: pd.Series) -> float:
         """Routes to TVD for low-cardinality categoricals (≤5 unique values),
         PSI for everything else."""
@@ -446,7 +455,26 @@ class DriftDetectorV1:
         }
 
     def _chi_square_test(self, col, a, b, report):
-        cats     = set(a.unique()) | set(b.unique())
+        cats = set(a.unique()) | set(b.unique())
+
+        # High-cardinality (> max_categorical_cardinality): Chi-square is unreliable
+        # with too many sparse bins. Frequency-encode by reference (a) frequencies,
+        # then run KS test on the encoded numeric values.
+        if len(cats) > self.max_categorical_cardinality:
+            a_enc, b_enc = self._frequency_encode(a, b)
+            known_cats = set(a.unique())
+            new_category_ratio = round(float((~b.isin(known_cats)).mean()), 6)
+            _, p = stats.ks_2samp(a_enc, b_enc)
+            report[col] = {
+                "type":               "categorical (freq-KS)",
+                "p_value":            round(p, 6),
+                "psi":                self._compute_psi(a_enc, b_enc),
+                "wasserstein":        round(float(stats.wasserstein_distance(a_enc, b_enc)), 6),
+                "new_category_ratio": new_category_ratio,
+                "drift":              p < self.alpha,
+            }
+            return
+
         a_counts = np.array([a.value_counts().get(c, 0) for c in cats], dtype=float)
         b_counts = np.array([b.value_counts().get(c, 0) for c in cats], dtype=float)
 
@@ -511,6 +539,14 @@ class DriftDetectorV1:
         return "dissimilar"
 
     # ── Helpers ────────────────────────────────────────────────────────────────
+
+    def _is_driftable(self, series: pd.Series) -> bool:
+        """Returns False for columns that produce unreliable drift statistics:
+        - Cardinality <= 1: constant, no distribution to compare.
+        High-cardinality categoricals are handled via frequency encoding → KS test
+        rather than being excluded.
+        """
+        return series.nunique() > 1
 
     @property
     def drifted_columns(self):
