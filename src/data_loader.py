@@ -32,6 +32,7 @@ class DataLoader:
         self.test_df  = pd.read_csv(self.test_path)
         self._validate()
         self._normalise_categoricals()
+        self._drop_constant_columns()
         self._add_month_index()
 
         print(f"   Train : {self.train_df.shape}  |  months: {self._month_range(self.train_df)}")
@@ -77,6 +78,18 @@ class DataLoader:
     .str.replace(r'\s+', ' ', regex=True)   # collapse multiple spaces
     .str.strip()                             # strip again after replacements
 )
+
+    def _drop_constant_columns(self):
+        """Drop columns where train has only one unique value — they carry no signal."""
+        constant_cols = [
+            c for c in self.train_df.columns
+            if c not in (self.TARGET, self.ID_COL, "Month")
+            and self.train_df[c].nunique() <= 1
+        ]
+        if constant_cols:
+            print(f"   Dropping constant columns: {constant_cols}")
+            self.train_df.drop(columns=constant_cols, inplace=True)
+            self.test_df.drop(columns=[c for c in constant_cols if c in self.test_df.columns], inplace=True)
 
     def _validate(self):
         assert self.TARGET in self.train_df.columns, f"Missing '{self.TARGET}' in train"
