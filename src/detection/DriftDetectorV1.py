@@ -15,9 +15,6 @@ import pandas as pd
 from scipy import stats
 from scipy.cluster.hierarchy import linkage, fcluster
 from scipy.spatial.distance import squareform
-from data_loader import DataLoader
-
-
 class DriftDetectorV1:
     def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05, max_categorical_cardinality: int = 10):
         self.alpha = alpha
@@ -50,6 +47,7 @@ class DriftDetectorV1:
         #   avg_psi: average PSI across all features. Lower = more similar to test.
         #   Used to weight training samples so that test-like months contribute more.
         self.train_month_similarity = {}
+        self._idx_to_label = {}
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
@@ -62,6 +60,16 @@ class DriftDetectorV1:
             return self.drift_report, self.temporal_report, self.train_month_similarity
 
         combined = combined_df.sort_values("month_idx").reset_index(drop=True)
+
+        # Build idx -> label map from the data itself (no hardcoded MONTH_ORDER)
+        if "Month" in combined.columns:
+            self._idx_to_label = (
+                combined.drop_duplicates("month_idx")
+                .set_index("month_idx")["Month"]
+                .to_dict()
+            )
+        else:
+            self._idx_to_label = {}
         months   = sorted(combined["month_idx"].unique())
 
         cols = [
@@ -105,7 +113,7 @@ class DriftDetectorV1:
         # ── 5. Per-train-month similarity vs full test distribution ──────────
         self._create_train_month_similarity_report(combined, train_months, cols)
 
-        return self.drift_report, self.temporal_report, self.train_month_similarity
+        return self.drift_report, self.temporal_report, self.train_month_similarity 
 
     def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
         """
@@ -120,7 +128,7 @@ class DriftDetectorV1:
         baseline_data   = combined[combined["month_idx"] == first_month]
 
         for m in months[1:]:
-            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            label      = self._idx_to_label.get(m, str(m))
             month_data = combined[combined["month_idx"] == m]
 
             for col in cols:
@@ -242,7 +250,7 @@ class DriftDetectorV1:
 
         for m in train_months:
             month_data = combined[combined["month_idx"] == m]
-            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            label      = self._idx_to_label.get(m, str(m))
 
             p_values  = []
             psi_values = []
@@ -278,7 +286,7 @@ class DriftDetectorV1:
           assignment — { month_label: regime_id }
         """
         month_labels = [
-            DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            self._idx_to_label.get(m, str(m))
             for m in months
         ]
         n = len(months)

@@ -14,10 +14,11 @@ class BasePreprocessor:
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month", "__is_test__"]
 
     def __init__(self):
-        self.encoders     = {}
-        self.fill_values  = {}
-        self.eng_params   = {}
-        self.feature_cols = []
+        self.encoders        = {}
+        self.fill_values     = {}
+        self.eng_params      = {}
+        self.feature_cols    = []
+        self.cat_feature_indices = []  # indices into X_train/X_test for LightGBM
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         self.feature_cols = [c for c in train_df.columns if c not in self.DROP_COLS]
@@ -36,6 +37,10 @@ class BasePreprocessor:
 
         X_train = self._encode(X_train, fit=True)
         X_test  = self._encode(X_test,  fit=False)
+
+        self.cat_feature_indices = [
+            i for i, col in enumerate(X_train.columns) if col in self.encoders
+        ]
 
         return X_train.values, y_train, X_test.values
 
@@ -149,10 +154,19 @@ class BasePreprocessor:
                 df[col] = le.fit_transform(df[col].astype(str))
                 self.encoders[col] = le
             else:
-                if col in self.encoders:
-                    le = self.encoders[col]
-                    df[col] = df[col].astype(str).apply(
-                        lambda x: x if x in le.classes_ else le.classes_[0]
+                if col not in self.encoders:
+                    continue
+                le = self.encoders[col]
+                known = set(le.classes_)
+                values = df[col].astype(str)
+                unseen = set(values.unique()) - known
+                if unseen:
+                    import warnings
+                    warnings.warn(
+                        f"[BasePreprocessor] Column '{col}' has unseen categories: {unseen}. "
+                        f"Encoding as -1.",
+                        RuntimeWarning,
+                        stacklevel=2,
                     )
-                    df[col] = le.transform(df[col])
+                df[col] = values.apply(lambda x: le.transform([x])[0] if x in known else -1)
         return df

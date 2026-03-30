@@ -11,11 +11,6 @@ class DataLoader:
     ID_COL    = "CustomerID"
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month"]
 
-    MONTH_ORDER = [
-        "25-Jan", "25-Feb", "25-Mar", "25-Apr", "25-May", "25-Jun",
-        "25-Jul", "25-Aug", "25-Sep", "25-Oct", "25-Nov", "25-Dec",
-    ]
-    MONTH_INDEX = {m: i for i, m in enumerate(MONTH_ORDER)}
 
     # Internal marker to track origin after combining
     _SPLIT_COL = "__is_test__"
@@ -97,10 +92,19 @@ class DataLoader:
 
     def _add_month_index(self):
         for df in [self.train_df, self.test_df]:
-            df["month_idx"] = df["Month"].map(self.MONTH_INDEX).fillna(-1).astype(int)
+            parsed = pd.to_datetime(df["Month"], format="%y-%b", errors="coerce")
+            if parsed.isna().any():
+                import warnings
+                bad = df.loc[parsed.isna(), "Month"].unique().tolist()
+                warnings.warn(f"[DataLoader] Could not parse Month values: {bad}. These rows get month_idx=-1.", RuntimeWarning)
+            df["month_idx"] = (parsed.dt.year * 12 + parsed.dt.month).fillna(-1).astype(int)
 
     def _month_range(self, df):
-        return ", ".join(sorted(df["Month"].unique(), key=lambda m: self.MONTH_INDEX.get(m, 99)))
+        return ", ".join(
+            df.drop_duplicates("month_idx")
+            .sort_values("month_idx")["Month"]
+            .tolist()
+        )
 
     @property
     def test_ids(self):

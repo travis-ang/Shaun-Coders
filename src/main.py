@@ -97,7 +97,7 @@ def main():
     # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
     trainer = Trainer()
-    trainer.train(X_train, y_train, sample_weights=train_weights)
+    trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
     # ── 8. Evaluate ────────────────────────────────────────────────────────────
     test_probs = trainer.predict_proba(X_test)
