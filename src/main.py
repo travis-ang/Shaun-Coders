@@ -21,7 +21,7 @@ import warnings
 
 from data_loader     import DataLoader
 from detection.DriftDetectorV1    import DriftDetectorV1
-from mitigation.BaseDriftMitigator import BaseDriftMitigator
+from mitigation.ZenMitigator2000 import ZenMitigator2000 as BaseDriftMitigator
 from preprocessing.BasePreprocessor    import BasePreprocessor
 from trainer         import Trainer
 from reporting.RobustReporter import RobustReporter
@@ -71,6 +71,7 @@ def main():
         combined,
         drift_report=drift_report,
         temporal_report=temporal_report,
+        train_month_similarity=train_month_similarity,
     )
     mitigation_elapsed = time.time() - t0
 
