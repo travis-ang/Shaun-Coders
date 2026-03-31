@@ -21,7 +21,7 @@ import warnings
 
 from data_loader     import DataLoader
 from detection.DriftDetectorV1    import DriftDetectorV1
-from mitigation.BaseDriftMitigator import BaseDriftMitigator
+from mitigation.ZenMitigator2000 import ZenMitigator2000 as BaseDriftMitigator
 from preprocessing.BasePreprocessor    import BasePreprocessor
 from trainer         import Trainer
 from reporting.RobustReporter import RobustReporter
@@ -71,6 +71,7 @@ def main():
         combined,
         drift_report=drift_report,
         temporal_report=temporal_report,
+        train_month_similarity=train_month_similarity,
     )
     mitigation_elapsed = time.time() - t0
 
@@ -96,7 +97,7 @@ def main():
     # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
     trainer = Trainer()
-    trainer.train(X_train, y_train, sample_weights=train_weights)
+    trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
     # ── 8. Evaluate ────────────────────────────────────────────────────────────
     test_probs = trainer.predict_proba(X_test)

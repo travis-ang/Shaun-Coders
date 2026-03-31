@@ -11,11 +11,6 @@ class DataLoader:
     ID_COL    = "CustomerID"
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month"]
 
-    MONTH_ORDER = [
-        "25-Jan", "25-Feb", "25-Mar", "25-Apr", "25-May", "25-Jun",
-        "25-Jul", "25-Aug", "25-Sep", "25-Oct", "25-Nov", "25-Dec",
-    ]
-    MONTH_INDEX = {m: i for i, m in enumerate(MONTH_ORDER)}
 
     # Internal marker to track origin after combining
     _SPLIT_COL = "__is_test__"
@@ -32,6 +27,7 @@ class DataLoader:
         self.test_df  = pd.read_csv(self.test_path)
         self._validate()
         self._normalise_categoricals()
+        self._drop_constant_columns()
         self._add_month_index()
 
         print(f"   Train : {self.train_df.shape}  |  months: {self._month_range(self.train_df)}")
@@ -78,16 +74,37 @@ class DataLoader:
     .str.strip()                             # strip again after replacements
 )
 
+    def _drop_constant_columns(self):
+        """Drop columns where train has only one unique value — they carry no signal."""
+        constant_cols = [
+            c for c in self.train_df.columns
+            if c not in (self.TARGET, self.ID_COL, "Month")
+            and self.train_df[c].nunique() <= 1
+        ]
+        if constant_cols:
+            print(f"   Dropping constant columns: {constant_cols}")
+            self.train_df.drop(columns=constant_cols, inplace=True)
+            self.test_df.drop(columns=[c for c in constant_cols if c in self.test_df.columns], inplace=True)
+
     def _validate(self):
         assert self.TARGET in self.train_df.columns, f"Missing '{self.TARGET}' in train"
         assert self.ID_COL in self.test_df.columns,  f"Missing '{self.ID_COL}' in test"
 
     def _add_month_index(self):
         for df in [self.train_df, self.test_df]:
-            df["month_idx"] = df["Month"].map(self.MONTH_INDEX).fillna(-1).astype(int)
+            parsed = pd.to_datetime(df["Month"], format="%y-%b", errors="coerce")
+            if parsed.isna().any():
+                import warnings
+                bad = df.loc[parsed.isna(), "Month"].unique().tolist()
+                warnings.warn(f"[DataLoader] Could not parse Month values: {bad}. These rows get month_idx=-1.", RuntimeWarning)
+            df["month_idx"] = (parsed.dt.year * 12 + parsed.dt.month).fillna(-1).astype(int)
 
     def _month_range(self, df):
-        return ", ".join(sorted(df["Month"].unique(), key=lambda m: self.MONTH_INDEX.get(m, 99)))
+        return ", ".join(
+            df.drop_duplicates("month_idx")
+            .sort_values("month_idx")["Month"]
+            .tolist()
+        )
 
     @property
     def test_ids(self):

@@ -15,15 +15,15 @@ import pandas as pd
 from scipy import stats
 from scipy.cluster.hierarchy import linkage, fcluster
 from scipy.spatial.distance import squareform
-from data_loader import DataLoader
 
 
 class DriftDetectorV1:
-    def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05):
+    def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05, max_categorical_cardinality: int = 10):
         self.alpha = alpha
         self.min_psi = min_psi                                  # minimum PSI for a flag to count as practical drift
         self.min_drifted_months = min_drifted_months            # min train months that must differ from test to flag drift
         self.regime_psi_threshold = regime_psi_threshold        # PSI distance threshold for separating months into regimes
+        self.max_categorical_cardinality = max_categorical_cardinality
 
         # drift_report: { col -> {type, p_value, psi, drift} }
         #   Answers: "which features drifted between train and test?"
@@ -49,6 +49,7 @@ class DriftDetectorV1:
         #   avg_psi: average PSI across all features. Lower = more similar to test.
         #   Used to weight training samples so that test-like months contribute more.
         self.train_month_similarity = {}
+        self._idx_to_label = {}
 
     # ── Main entry point ───────────────────────────────────────────────────────
 
@@ -61,11 +62,22 @@ class DriftDetectorV1:
             return self.drift_report, self.temporal_report, self.train_month_similarity
 
         combined = combined_df.sort_values("month_idx").reset_index(drop=True)
+
+        # Build idx -> label map from the data itself (no hardcoded MONTH_ORDER)
+        if "Month" in combined.columns:
+            self._idx_to_label = (
+                combined.drop_duplicates("month_idx")
+                .set_index("month_idx")["Month"]
+                .to_dict()
+            )
+        else:
+            self._idx_to_label = {}
         months   = sorted(combined["month_idx"].unique())
 
         cols = [
             c for c in combined.columns
             if c not in ignore_cols + ["month_idx", "__is_test__"]
+            and self._is_driftable(combined[c])
         ]
 
         # Identify which months belong to train vs test
@@ -103,7 +115,7 @@ class DriftDetectorV1:
         # ── 5. Per-train-month similarity vs full test distribution ──────────
         self._create_train_month_similarity_report(combined, train_months, cols)
 
-        return self.drift_report, self.temporal_report, self.train_month_similarity
+        return self.drift_report, self.temporal_report, self.train_month_similarity 
 
     def _create_temporal_report(self, combined: pd.DataFrame, months: list, train_months: list, train_df: pd.DataFrame, cols: list):
         """
@@ -118,7 +130,7 @@ class DriftDetectorV1:
         baseline_data   = combined[combined["month_idx"] == first_month]
 
         for m in months[1:]:
-            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            label      = self._idx_to_label.get(m, str(m))
             month_data = combined[combined["month_idx"] == m]
 
             for col in cols:
@@ -174,6 +186,8 @@ class DriftDetectorV1:
           max_psi          — worst-case train month vs test
           drifted_train_months / total_train_months — how many months drove the flag
         """
+
+
         test_df = combined[combined["__is_test__"] == 1]
         train_month_idxs = sorted(train_df["month_idx"].unique())
         n_months = len(train_month_idxs)
@@ -182,6 +196,7 @@ class DriftDetectorV1:
 
         for m in train_month_idxs:
             month_data = train_df[train_df["month_idx"] == m]
+
             for col in cols:
                 a = month_data[col].dropna()
                 b = test_df[col].dropna()
@@ -230,17 +245,21 @@ class DriftDetectorV1:
             self.drift_report[col] = entry
 
     def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
+
+
         """
         Builds train_month_similarity by comparing each train month against the full test
         distribution across ALL features using p-values from KS test (numeric) and
         Chi-square test (categorical).
         Higher average p-value = distributions are more similar = better training data.
         """
+
+
         test_df = combined[combined["__is_test__"] == 1]
 
         for m in train_months:
             month_data = combined[combined["month_idx"] == m]
-            label      = DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            label      = self._idx_to_label.get(m, str(m))
 
             p_values  = []
             psi_values = []
@@ -276,7 +295,7 @@ class DriftDetectorV1:
           assignment — { month_label: regime_id }
         """
         month_labels = [
-            DataLoader.MONTH_ORDER[m] if m < len(DataLoader.MONTH_ORDER) else str(m)
+            self._idx_to_label.get(m, str(m))
             for m in months
         ]
         n = len(months)
@@ -348,6 +367,7 @@ class DriftDetectorV1:
         to control false discovery rate → flag drift if the minimum adjusted p-value
         is below alpha. Also surfaces the worst-case PSI across all pairs.
         """
+        
         col_results = {}
         for pair in pairs:
             if pair not in source:
@@ -425,6 +445,13 @@ class DriftDetectorV1:
         b_pct = b.value_counts(normalize=True)
         return round(float(sum(abs(a_pct.get(c, 0) - b_pct.get(c, 0)) for c in cats) / 2), 6)
 
+    def _frequency_encode(self, a: pd.Series, b: pd.Series):
+        """Encode categorical series by reference (a) frequencies.
+        Unseen categories in b get frequency 0 (worst-case novelty signal).
+        """
+        freq_map = a.value_counts(normalize=True).to_dict()
+        return a.map(freq_map).fillna(0.0), b.map(freq_map).fillna(0.0)
+
     def _distribution_distance(self, a: pd.Series, b: pd.Series) -> float:
         """Routes to TVD for low-cardinality categoricals (≤5 unique values),
         PSI for everything else."""
@@ -446,7 +473,26 @@ class DriftDetectorV1:
         }
 
     def _chi_square_test(self, col, a, b, report):
-        cats     = set(a.unique()) | set(b.unique())
+        cats = set(a.unique()) | set(b.unique())
+
+        # High-cardinality (> max_categorical_cardinality): Chi-square is unreliable
+        # with too many sparse bins. Frequency-encode by reference (a) frequencies,
+        # then run KS test on the encoded numeric values.
+        if len(cats) > self.max_categorical_cardinality:
+            a_enc, b_enc = self._frequency_encode(a, b)
+            known_cats = set(a.unique())
+            new_category_ratio = round(float((~b.isin(known_cats)).mean()), 6)
+            _, p = stats.ks_2samp(a_enc, b_enc)
+            report[col] = {
+                "type":               "categorical (freq-KS)",
+                "p_value":            round(p, 6),
+                "psi":                self._compute_psi(a_enc, b_enc),
+                "wasserstein":        round(float(stats.wasserstein_distance(a_enc, b_enc)), 6),
+                "new_category_ratio": new_category_ratio,
+                "drift":              p < self.alpha,
+            }
+            return
+
         a_counts = np.array([a.value_counts().get(c, 0) for c in cats], dtype=float)
         b_counts = np.array([b.value_counts().get(c, 0) for c in cats], dtype=float)
 
@@ -511,6 +557,14 @@ class DriftDetectorV1:
         return "dissimilar"
 
     # ── Helpers ────────────────────────────────────────────────────────────────
+
+    def _is_driftable(self, series: pd.Series) -> bool:
+        """Returns False for columns that produce unreliable drift statistics:
+        - Cardinality <= 1: constant, no distribution to compare.
+        High-cardinality categoricals are handled via frequency encoding → KS test
+        rather than being excluded.
+        """
+        return series.nunique() > 1
 
     @property
     def drifted_columns(self):
