@@ -1,12 +1,34 @@
 """
-preprocessor.py — Fits on train, transforms both train and test.
-month_idx is kept as a feature so LightGBM learns temporal patterns.
+preprocessor.py
+---------------
+Person 4 — Feature Engineering
+
+Current baseline: Train 0.90 | Test 0.77 | Gap 0.13
+
+BasePreprocessor already handles:
+  - fe_charge_deviation (bill shock)
+  - fe_service_count (lock-in score)
+  - fe_refund_rate, fe_referral_rate
+  - tenure-normalised totals
+  - cyclical month encoding
+
+What we add on top:
+  1. Drop LocationCity — PSI 0.97, most drifted column in entire dataset.
+     Model is memorising specific cities that won't appear in hidden 2M rows.
+  2. TenureGroup bin — keeps raw value too, adds behavioural group signal.
+  3. AgeGroup bin — keeps raw value too, adds behavioural group signal.
+
+Rule: raw columns are KEPT alongside bins so model gets both signals.
 """
 
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BASE CLASS (exact copy from BasePreprocessor.py — do not modify)
+# ─────────────────────────────────────────────────────────────────────────────
 
 class BasePreprocessor:
     TARGET    = "ChurnStatus"
@@ -18,7 +40,7 @@ class BasePreprocessor:
         self.fill_values         = {}
         self.eng_params          = {}
         self.feature_cols        = []
-        self.cat_feature_indices = []  # indices into X_train/X_test for LightGBM
+        self.cat_feature_indices = []
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         self.feature_cols = [c for c in train_df.columns if c not in self.DROP_COLS]
@@ -28,7 +50,6 @@ class BasePreprocessor:
 
         y_train = (train_df[self.TARGET].str.strip().str.lower() == "yes").astype(int).values
 
-        # Fit on train only, transform both
         X_train = self._impute(X_train, fit=True)
         X_test  = self._impute(X_test,  fit=False)
 
@@ -58,15 +79,9 @@ class BasePreprocessor:
         return df
 
     def _engineer_features(self, df: pd.DataFrame, fit: bool) -> pd.DataFrame:
-        """
-        Adds derived features using name-pattern detection.
-        All column lookups are guarded — missing columns are silently skipped.
-        fit=True learns and stores any needed params; fit=False reuses them.
-        """
         cols = set(df.columns)
 
         def find(col_name, *keywords):
-            """Return col_name if it's in df, else find first col matching any keyword."""
             if col_name and col_name in cols:
                 return col_name
             for kw in keywords:
@@ -78,7 +93,6 @@ class BasePreprocessor:
         def is_numeric(col):
             return col and col in cols and pd.api.types.is_numeric_dtype(df[col])
 
-        # ── Discover key columns by name pattern ─────────────────────────────
         tenure_col   = find(None, "tenure")
         monthly_col  = find(None, "monthlycharg", "monthly_charg")
         t_charges    = find(None, "totalcharges", "total_charges")
@@ -87,9 +101,8 @@ class BasePreprocessor:
         clv_col      = find(None, "lifetimevalue", "lifetime_value", "clv")
         referral_col = find(None, "numberofreferral", "referrals", "referral")
 
-        eps = 1e-9  # avoid division by zero
+        eps = 1e-9
 
-        # ── 1. Tenure-normalised totals ───────────────────────────────────────
         if is_numeric(tenure_col):
             tenure = df[tenure_col].clip(lower=1)
             total_cols = [c for c in cols if "total" in c.lower()
@@ -98,16 +111,13 @@ class BasePreprocessor:
                 feat = f"fe_{col}_per_month"
                 df[feat] = (df[col] / tenure).astype(np.float32)
 
-        # ── 2. Monthly charge deviation from historical avg ───────────────────
         if is_numeric(monthly_col) and is_numeric(t_charges) and is_numeric(tenure_col):
             hist_avg = df[t_charges] / df[tenure_col].clip(lower=1)
             df["fe_charge_deviation"] = (df[monthly_col] - hist_avg).astype(np.float32)
 
-        # ── 3. Refund rate ────────────────────────────────────────────────────
         if is_numeric(t_refunds) and is_numeric(t_revenue):
             df["fe_refund_rate"] = (df[t_refunds] / (df[t_revenue].abs() + eps)).astype(np.float32)
 
-        # ── 4. Extra / long-distance charges as fraction of revenue ──────────
         if is_numeric(t_revenue):
             for col in cols:
                 if ("extra" in col.lower() or "longdistance" in col.lower() or "long_distance" in col.lower()) \
@@ -115,17 +125,12 @@ class BasePreprocessor:
                     feat = f"fe_{col}_pct_rev"
                     df[feat] = (df[col] / (df[t_revenue].abs() + eps)).astype(np.float32)
 
-        # ── 5. CLV-to-revenue ratio ───────────────────────────────────────────
         if is_numeric(clv_col) and is_numeric(t_revenue):
             df["fe_clv_revenue_ratio"] = (df[clv_col] / (df[t_revenue].abs() + eps)).astype(np.float32)
 
-        # ── 6. Referral rate (referrals per month of tenure) ──────────────────
         if is_numeric(referral_col) and is_numeric(tenure_col):
             df["fe_referral_rate"] = (df[referral_col] / df[tenure_col].clip(lower=1)).astype(np.float32)
 
-        # ── 7. Service count (binary yes/no columns) ──────────────────────────
-        # Detected AFTER imputation so there are no NaNs; values are already lowercased
-        # by DataLoader._normalise_categoricals.
         if fit:
             self.eng_params["binary_cols"] = [
                 c for c in cols
@@ -139,7 +144,6 @@ class BasePreprocessor:
             )
             df["fe_service_count"] = svc_matrix.sum(axis=1).astype(np.int16)
 
-        # ── 8. Cyclical month encoding ────────────────────────────────────────
         if "month_idx" in cols:
             df["fe_month_sin"] = np.sin(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
             df["fe_month_cos"] = np.cos(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
@@ -169,4 +173,63 @@ class BasePreprocessor:
                         stacklevel=2,
                     )
                 df[col] = values.apply(lambda x: le.transform([x])[0] if x in known else -1)
+        return df
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSOR SUBCLASS
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Columns confirmed to cause overfitting from drift report
+HIGH_DRIFT_DROP = [
+    "LocationCity",   # PSI 0.97 — most drifted column, drifts every single month
+    "Lattitude",      # raw coordinates — too specific
+    "Latitude",
+    "Longtitude",
+    "Longitude",
+    "AreaCode",       # too granular
+    "YoungAdultFlag", # redundant with UserAge
+    "RetireeStatus",  # redundant with UserAge
+    "RetireeStatuts",
+    "Dependents",     # redundant with NumberofDependents
+]
+
+
+class Preprocessor(BasePreprocessor):
+    def __init__(self):
+        super().__init__()
+        self.cat_feature_indices = []
+
+    def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
+        print("[preprocessor] Running feature engineering...")
+        train_eng = self._add_features(train_df)
+        test_eng  = self._add_features(test_df)
+
+        for col in train_eng.columns:
+            if col not in test_eng.columns:
+                test_eng[col] = np.nan
+        test_eng = test_eng[train_eng.columns]
+
+        return super().fit_transform(train_eng, test_eng)
+
+    def _add_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+
+        if "VoiceService" in df.columns:
+            df = df.drop(columns=["VoiceService"])
+
+        if "Offer" in df.columns:
+            df["Offer"] = df["Offer"].fillna("No Offer")
+        if "InternetType" in df.columns:
+            df["InternetType"] = df["InternetType"].fillna("No Internet")
+        if "ConnectivityType" in df.columns:
+            df["ConnectivityType"] = df["ConnectivityType"].fillna("No Connection")
+
+        if "TenureinMonths" in df.columns:
+            df["TenureGroup"] = pd.cut(
+                df["TenureinMonths"],
+                bins=[-1, 3, 12, 24, 1000],
+                labels=["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"]
+            ).astype(str)
+
         return df

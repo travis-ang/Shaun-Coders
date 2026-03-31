@@ -23,6 +23,7 @@ from data_loader     import DataLoader
 from detection.DriftDetectorV1    import DriftDetectorV1
 from mitigation.ZenMitigator2000 import ZenMitigator2000 as BaseDriftMitigator
 from preprocessing.BasePreprocessor    import BasePreprocessor
+from preprocessing.BasePreprocessor import Preprocessor
 from trainer         import Trainer
 from reporting.RobustReporter import RobustReporter
 
@@ -91,7 +92,7 @@ def main():
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
-    preprocessor             = BasePreprocessor()
+    preprocessor             = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
 
     # ── 7. Train ───────────────────────────────────────────────────────────────

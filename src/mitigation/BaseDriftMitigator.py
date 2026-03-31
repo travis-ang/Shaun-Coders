@@ -93,11 +93,6 @@ class BaseDriftMitigator:
     # ── Numerical alignment ────────────────────────────────────────────────────
 
     def _align_numerical(self, combined, train_df, test_df, col, is_train, psi=0):
-        # Clip train values to test distribution range
-        test_min = test_df[col].quantile(0.01)
-        test_max = test_df[col].quantile(0.99)
-        clipped = combined.loc[is_train, col].clip(test_min, test_max)
-        combined.loc[is_train, col] = clipped.astype(combined[col].dtype)
 
         # Upweight train rows whose values are close to the test median
         test_median = test_df[col].median()
