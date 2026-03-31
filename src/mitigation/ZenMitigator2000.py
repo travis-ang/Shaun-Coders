@@ -106,6 +106,9 @@ class ZenMitigator2000:
         # ── Sanitise: replace any NaN/inf with 1.0 ────────────────────────────
         sample_weights = np.where(np.isfinite(sample_weights), sample_weights, 1.0)
 
+        # ── Log-transform to compress extreme weights ──────────────────────────
+        sample_weights[is_train.values] = np.log1p(sample_weights[is_train.values])
+
         # ── Normalise weights (train only) ─────────────────────────────────────
         train_weights = sample_weights[is_train.values]
         train_weights /= train_weights.mean()

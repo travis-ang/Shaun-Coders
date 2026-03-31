@@ -14,10 +14,10 @@ class BasePreprocessor:
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month", "__is_test__"]
 
     def __init__(self):
-        self.encoders        = {}
-        self.fill_values     = {}
-        self.eng_params      = {}
-        self.feature_cols    = []
+        self.encoders            = {}
+        self.fill_values         = {}
+        self.eng_params          = {}
+        self.feature_cols        = []
         self.cat_feature_indices = []  # indices into X_train/X_test for LightGBM
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):

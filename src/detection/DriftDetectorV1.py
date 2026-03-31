@@ -15,6 +15,8 @@ import pandas as pd
 from scipy import stats
 from scipy.cluster.hierarchy import linkage, fcluster
 from scipy.spatial.distance import squareform
+
+
 class DriftDetectorV1:
     def __init__(self, alpha: float = 0.05, min_psi: float = 0.01, min_drifted_months: int = 2, regime_psi_threshold: float = 0.05, max_categorical_cardinality: int = 10):
         self.alpha = alpha
@@ -184,6 +186,8 @@ class DriftDetectorV1:
           max_psi          — worst-case train month vs test
           drifted_train_months / total_train_months — how many months drove the flag
         """
+
+
         test_df = combined[combined["__is_test__"] == 1]
         train_month_idxs = sorted(train_df["month_idx"].unique())
         n_months = len(train_month_idxs)
@@ -192,6 +196,7 @@ class DriftDetectorV1:
 
         for m in train_month_idxs:
             month_data = train_df[train_df["month_idx"] == m]
+
             for col in cols:
                 a = month_data[col].dropna()
                 b = test_df[col].dropna()
@@ -240,12 +245,16 @@ class DriftDetectorV1:
             self.drift_report[col] = entry
 
     def _create_train_month_similarity_report(self, combined: pd.DataFrame, train_months: list, cols: list):
+
+
         """
         Builds train_month_similarity by comparing each train month against the full test
         distribution across ALL features using p-values from KS test (numeric) and
         Chi-square test (categorical).
         Higher average p-value = distributions are more similar = better training data.
         """
+
+
         test_df = combined[combined["__is_test__"] == 1]
 
         for m in train_months:
@@ -358,6 +367,7 @@ class DriftDetectorV1:
         to control false discovery rate → flag drift if the minimum adjusted p-value
         is below alpha. Also surfaces the worst-case PSI across all pairs.
         """
+        
         col_results = {}
         for pair in pairs:
             if pair not in source:
