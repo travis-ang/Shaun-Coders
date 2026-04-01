@@ -251,33 +251,4 @@ class Preprocessor(BasePreprocessor):
                 labels=["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"]
             ).astype(str)
 
-        age_col = next(
-            (c for c in df.columns if "age" in c.lower() and "flag" not in c.lower() and "stage" not in c.lower()),
-            None
-        )
-        if age_col and pd.api.types.is_numeric_dtype(df[age_col]):
-            df["AgeGroup"] = pd.cut(
-                df[age_col],
-                bins=[-1, 25, 45, 65, 999],
-                labels=["Under 25", "25-45", "46-65", "65+"]
-            ).astype(str)
-
-        if "LocationCity" in df.columns and "ChurnStatus" in df.columns:
-            churn_numeric = (df["ChurnStatus"].astype(str).str.lower().str.strip() == "yes").astype(float)
-            city_churn_rate = churn_numeric.groupby(df["LocationCity"]).mean()
-            global_mean = churn_numeric.mean()
-            df["LocationCityChurnRate"] = df["LocationCity"].map(city_churn_rate).fillna(global_mean)
-
-        if "AreaCode" in df.columns and "ChurnStatus" in df.columns:
-            churn_numeric = (df["ChurnStatus"].astype(str).str.lower().str.strip() == "yes").astype(float)
-            area_churn_rate = churn_numeric.groupby(df["AreaCode"]).mean()
-            global_mean = churn_numeric.mean()
-            df["AreaCodeChurnRate"] = df["AreaCode"].map(area_churn_rate).fillna(global_mean)
-
-        if "Offer" in df.columns and "ChurnStatus" in df.columns:
-            churn_numeric = (df["ChurnStatus"].astype(str).str.lower().str.strip() == "yes").astype(float)
-            offer_churn_rate = churn_numeric.groupby(df["Offer"]).mean()
-            global_mean = churn_numeric.mean()
-            df["OfferChurnRate"] = df["Offer"].map(offer_churn_rate).fillna(global_mean)
-
         return df

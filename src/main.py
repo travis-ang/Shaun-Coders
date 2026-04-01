@@ -100,23 +100,27 @@ def main():
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
-    # ── 7b. Pseudo-labeling ────────────────────────────────────────────────────
-    print("🔁 Pseudo-labeling high-confidence test predictions...")
-    test_probs_initial = trainer.predict_proba(X_test)
-    HIGH_CONF = 0.70
-    LOW_CONF  = 0.30
-    pseudo_mask  = (test_probs_initial > HIGH_CONF) | (test_probs_initial < LOW_CONF)
-    pseudo_labels = (test_probs_initial[pseudo_mask] > HIGH_CONF).astype(int)
-    X_pseudo = X_test[pseudo_mask]
-    print(f"   Pseudo-labeled {pseudo_mask.sum()} / {len(X_test)} test rows "
-          f"({pseudo_labels.sum()} churn, {(~pseudo_labels.astype(bool)).sum()} no-churn)")
+    # ── 7b. Iterative Pseudo-labeling ─────────────────────────────────────────
+    HIGH_CONF    = 0.70
+    LOW_CONF     = 0.30
+    PSEUDO_W     = 1.0
+    N_ROUNDS     = 3
 
-    if pseudo_mask.sum() > 0:
+    for round_i in range(1, N_ROUNDS + 1):
+        test_probs_cur = trainer.predict_proba(X_test)
+        pseudo_mask    = (test_probs_cur > HIGH_CONF) | (test_probs_cur < LOW_CONF)
+        pseudo_labels  = (test_probs_cur[pseudo_mask] > HIGH_CONF).astype(int)
+        X_pseudo       = X_test[pseudo_mask]
+        print(f"🔁 Pseudo-label round {round_i}: {pseudo_mask.sum()} / {len(X_test)} rows "
+              f"({pseudo_labels.sum()} churn, {(~pseudo_labels.astype(bool)).sum()} no-churn)")
+
+        if pseudo_mask.sum() == 0:
+            break
+
         import numpy as np
-        X_train_aug = np.vstack([X_train, X_pseudo])
-        y_train_aug = np.concatenate([y_train, pseudo_labels])
-        # Pseudo rows get weight 0.5 — trusted less than real labels
-        pseudo_weights = np.full(pseudo_mask.sum(), 1.0)
+        X_train_aug    = np.vstack([X_train, X_pseudo])
+        y_train_aug    = np.concatenate([y_train, pseudo_labels])
+        pseudo_weights = np.full(pseudo_mask.sum(), PSEUDO_W)
         weights_aug    = np.concatenate([train_weights, pseudo_weights])
 
         trainer = Trainer()
