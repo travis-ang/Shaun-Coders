@@ -251,4 +251,13 @@ class Preprocessor(BasePreprocessor):
                 labels=["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"]
             ).astype(str)
 
+        if all(c in df.columns for c in ["ReferredaFriend", "NumberofReferrals"]):
+            referred = (df["ReferredaFriend"].str.strip().str.lower() == "yes").astype(int)
+            df["fe_referral_interaction"] = (referred * df["NumberofReferrals"]).astype(np.float32)
+
+        # Item 2: LocationCity frequency binning
+        if "LocationCity" in df.columns:
+            freq = df["LocationCity"].value_counts()
+            df["LocationCityFreq"] = df["LocationCity"].map(freq).astype(np.float32)
+
         return df
