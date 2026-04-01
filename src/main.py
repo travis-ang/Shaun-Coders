@@ -100,6 +100,28 @@ def main():
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
+    # ── 7b. Pseudo-labeling ────────────────────────────────────────────────────
+    print("🔁 Pseudo-labeling high-confidence test predictions...")
+    test_probs_initial = trainer.predict_proba(X_test)
+    HIGH_CONF = 0.85
+    LOW_CONF  = 0.15
+    pseudo_mask  = (test_probs_initial > HIGH_CONF) | (test_probs_initial < LOW_CONF)
+    pseudo_labels = (test_probs_initial[pseudo_mask] > HIGH_CONF).astype(int)
+    X_pseudo = X_test[pseudo_mask]
+    print(f"   Pseudo-labeled {pseudo_mask.sum()} / {len(X_test)} test rows "
+          f"({pseudo_labels.sum()} churn, {(~pseudo_labels.astype(bool)).sum()} no-churn)")
+
+    if pseudo_mask.sum() > 0:
+        import numpy as np
+        X_train_aug = np.vstack([X_train, X_pseudo])
+        y_train_aug = np.concatenate([y_train, pseudo_labels])
+        # Pseudo rows get weight 0.5 — trusted less than real labels
+        pseudo_weights = np.full(pseudo_mask.sum(), 0.5)
+        weights_aug    = np.concatenate([train_weights, pseudo_weights])
+
+        trainer = Trainer()
+        trainer.train(X_train_aug, y_train_aug, sample_weights=weights_aug, cat_feature_indices=preprocessor.cat_feature_indices)
+
     # ── 8. Evaluate ────────────────────────────────────────────────────────────
     test_probs = trainer.predict_proba(X_test)
 
