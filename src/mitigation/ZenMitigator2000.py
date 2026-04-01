@@ -66,6 +66,7 @@ class ZenMitigator2000:
                 else temporal_report[col].get("psi", 0)
             )
 
+
             if pd.api.types.is_numeric_dtype(combined[col]):
                 col_weights = self._align_numerical(
                     combined, train_df, test_df, col, is_train, psi=psi
