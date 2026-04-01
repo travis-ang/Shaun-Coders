@@ -23,7 +23,7 @@ Rule: raw columns are KEPT alongside bins so model gets both signals.
 
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import LabelEncoder
+from sklearn.preprocessing import LabelEncoder, QuantileTransformer
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -41,6 +41,7 @@ class BasePreprocessor:
         self.eng_params          = {}
         self.feature_cols        = []
         self.cat_feature_indices = []
+        self.qt                  = None
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         self.feature_cols = [c for c in train_df.columns if c not in self.DROP_COLS]
@@ -55,6 +56,9 @@ class BasePreprocessor:
 
         X_train = self._engineer_features(X_train, fit=True)
         X_test  = self._engineer_features(X_test,  fit=False)
+
+        X_train = self._quantile_transform(X_train, fit=True)
+        X_test  = self._quantile_transform(X_test,  fit=False)
 
         X_train = self._encode(X_train, fit=True)
         X_test  = self._encode(X_test,  fit=False)
@@ -148,6 +152,21 @@ class BasePreprocessor:
             df["fe_month_sin"] = np.sin(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
             df["fe_month_cos"] = np.cos(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
 
+        return df
+
+    def _quantile_transform(self, df: pd.DataFrame, fit: bool) -> pd.DataFrame:
+        num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+        if not num_cols:
+            return df
+        if fit:
+            self.qt = QuantileTransformer(
+                output_distribution="normal",
+                n_quantiles=min(1000, len(df)),
+                random_state=42,
+            )
+            df[num_cols] = self.qt.fit_transform(df[num_cols])
+        else:
+            df[num_cols] = self.qt.transform(df[num_cols])
         return df
 
     def _encode(self, df: pd.DataFrame, fit: bool):
