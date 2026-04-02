@@ -1,26 +1,3 @@
-"""
-preprocessor.py
----------------
-Person 4 — Feature Engineering
-
-Current baseline: Train 0.90 | Test 0.77 | Gap 0.13
-
-BasePreprocessor already handles:
-  - fe_charge_deviation (bill shock)
-  - fe_service_count (lock-in score)
-  - fe_refund_rate, fe_referral_rate
-  - tenure-normalised totals
-  - cyclical month encoding
-
-What we add on top:
-  1. Drop LocationCity — PSI 0.97, most drifted column in entire dataset.
-     Model is memorising specific cities that won't appear in hidden 2M rows.
-  2. TenureGroup bin — keeps raw value too, adds behavioural group signal.
-  3. AgeGroup bin — keeps raw value too, adds behavioural group signal.
-
-Rule: raw columns are KEPT alongside bins so model gets both signals.
-"""
-
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder, QuantileTransformer
@@ -196,23 +173,8 @@ class BasePreprocessor:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PREPROCESSOR SUBCLASS
+# PREPROCESSOR SUBCLASS (Optimized)
 # ─────────────────────────────────────────────────────────────────────────────
-
-# Columns confirmed to cause overfitting from drift report
-HIGH_DRIFT_DROP = [
-    "LocationCity",   # PSI 0.97 — most drifted column, drifts every single month
-    "Lattitude",      # raw coordinates — too specific
-    "Latitude",
-    "Longtitude",
-    "Longitude",
-    "AreaCode",       # too granular
-    "YoungAdultFlag", # redundant with UserAge
-    "RetireeStatus",  # redundant with UserAge
-    "RetireeStatuts",
-    "Dependents",     # redundant with NumberofDependents
-]
-
 
 class Preprocessor(BasePreprocessor):
     def __init__(self):
@@ -221,43 +183,77 @@ class Preprocessor(BasePreprocessor):
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         print("[preprocessor] Running feature engineering...")
-        train_eng = self._add_features(train_df)
-        test_eng  = self._add_features(test_df)
+        
+        # Pass the dataframes DIRECTLY. We will mutate them in-place where safe,
+        # avoiding massive df.copy() memory overheads.
+        train_eng = self._add_features(train_df, fit=True)
+        test_eng  = self._add_features(test_df, fit=False)
 
-        for col in train_eng.columns:
-            if col not in test_eng.columns:
-                test_eng[col] = np.nan
-        test_eng = test_eng[train_eng.columns]
+        # Vectorized column alignment
+        test_eng = test_eng.reindex(columns=train_eng.columns, fill_value=np.nan)
 
         return super().fit_transform(train_eng, test_eng)
 
-    def _add_features(self, df: pd.DataFrame) -> pd.DataFrame:
-        df = df.copy()
-
+    def _add_features(self, df: pd.DataFrame, fit: bool = False) -> pd.DataFrame:
+        # Drop columns in-place specifically to avoid copying the whole frame.
         if "VoiceService" in df.columns:
-            df = df.drop(columns=["VoiceService"])
+            df.drop(columns=["VoiceService"], inplace=True)
 
-        if "Offer" in df.columns:
-            df["Offer"] = df["Offer"].fillna("No Offer")
-        if "InternetType" in df.columns:
-            df["InternetType"] = df["InternetType"].fillna("No Internet")
-        if "ConnectivityType" in df.columns:
-            df["ConnectivityType"] = df["ConnectivityType"].fillna("No Connection")
+        # 1. Vectorized FillNA
+        fill_dict = {}
+        if "Offer" in df.columns: fill_dict["Offer"] = "No Offer"
+        if "InternetType" in df.columns: fill_dict["InternetType"] = "No Internet"
+        if "ConnectivityType" in df.columns: fill_dict["ConnectivityType"] = "No Connection"
+        if fill_dict:
+            df.fillna(fill_dict, inplace=True)
+
+        # 2. Batch new features into a dictionary to prevent Pandas DataFrame fragmentation
+        new_features = {}
 
         if "TenureinMonths" in df.columns:
-            df["TenureGroup"] = pd.cut(
-                df["TenureinMonths"],
-                bins=[-1, 3, 12, 24, 1000],
-                labels=["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"]
-            ).astype(str)
+            tenure_vals = df["TenureinMonths"].values
+            bins = np.array([3, 12, 24]) 
+            labels = np.array(["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"])
+            indices = np.searchsorted(bins, tenure_vals, side='left')
+            new_features["TenureGroup"] = labels[indices]
 
-        if all(c in df.columns for c in ["ReferredaFriend", "NumberofReferrals"]):
-            referred = (df["ReferredaFriend"].str.strip().str.lower() == "yes").astype(int)
-            df["fe_referral_interaction"] = (referred * df["NumberofReferrals"]).astype(np.float32)
+        if "ReferredaFriend" in df.columns and "NumberofReferrals" in df.columns:
+            referred = (df["ReferredaFriend"].values == "yes").astype(np.float32)
+            new_features["fe_referral_interaction"] = referred * df["NumberofReferrals"].values
 
-        # Item 2: LocationCity frequency binning
         if "LocationCity" in df.columns:
-            freq = df["LocationCity"].value_counts()
-            df["LocationCityFreq"] = df["LocationCity"].map(freq).astype(np.float32)
+            if fit:
+                self.eng_params["city_freq"] = df["LocationCity"].value_counts().to_dict()
+            freq_map = self.eng_params.get("city_freq", {})
+            new_features["LocationCityFreq"] = df["LocationCity"].map(freq_map).fillna(0).astype(np.float32)
 
+        # Concat all new features in a single memory operation
+        if new_features:
+            df = pd.concat([df, pd.DataFrame(new_features, index=df.index)], axis=1)
+
+        return df
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # OVERRIDE: We MUST intercept the base class _encode method to kill the lambda loop
+    # ─────────────────────────────────────────────────────────────────────────────
+    def _encode(self, df: pd.DataFrame, fit: bool):
+        cat_cols = df.select_dtypes(include=["object", "category"]).columns
+        for col in cat_cols:
+            if fit:
+                le = LabelEncoder()
+                df[col] = le.fit_transform(df[col].astype(str))
+                self.encoders[col] = le
+            else:
+                if col not in self.encoders:
+                    continue
+                le = self.encoders[col]
+                
+                # OPTIMIZED VECTORIZATION: Kills the .apply(lambda) entirely.
+                # Build a dictionary mapping known string classes to their integer transform
+                mapping = {val: idx for idx, val in enumerate(le.classes_)}
+                
+                # Map the strings directly. Anything not in the dictionary becomes NaN.
+                # Fill NaNs with -1 (unseen categories), and cast to integer.
+                df[col] = df[col].astype(str).map(mapping).fillna(-1).astype(int)
+                
         return df

@@ -42,15 +42,17 @@ def main():
     reporter = RobustReporter()
 
     # ── 1. Load ────────────────────────────────────────────────────────────────
+    t0 = time.time()
     print("\n📂 Loading data...")
     loader            = DataLoader(args.train_data_filepath, args.test_data_filepath)
     loader.load()
     test_ids          = loader.test_ids
-
+    dataloading = time.time() - t0
     # ── 2. Combine ─────────────────────────────────────────────────────────────
     print("\n🔗 Combining train + test...")
+    t0 = time.time()
     combined = loader.combine()
-
+    combine = time.time() - t0
     # ── 3. Detect drift ────────────────────────────────────────────────────────
     print("\n🔍 Detecting drift...")
     t0       = time.time()
@@ -81,31 +83,35 @@ def main():
 
     # ── 5. Split back ──────────────────────────────────────────────────────────
     print("✂️  Splitting back into train and test...")
+    t0 = time.time()
     train_corrected, test_corrected = loader.split(combined_corrected)
 
     # Extract only the train sample weights (test rows not used in training)
     is_train_mask = (combined["__is_test__"] == 0).values
     train_weights = sample_weights[is_train_mask]
-
+    weights = time.time() - t0
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
+    t0 = time.time()
     preprocessor             = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
-
+    preprocessortime = time.time() - t0
     # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
+
+    t0 = time.time() 
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
-
+    train = time.time() - t0
     # ── 7b. Iterative Pseudo-labeling ─────────────────────────────────────────
     HIGH_CONF    = 0.70
     LOW_CONF     = 0.30
     PSEUDO_W     = 1.0
     N_ROUNDS     = 3
-
+    t0 = time.time()
     for round_i in range(1, N_ROUNDS + 1):
         test_probs_cur = trainer.predict_proba(X_test)
         pseudo_mask    = (test_probs_cur > HIGH_CONF) | (test_probs_cur < LOW_CONF)
@@ -125,8 +131,9 @@ def main():
 
         trainer = Trainer()
         trainer.train(X_train_aug, y_train_aug, sample_weights=weights_aug, cat_feature_indices=preprocessor.cat_feature_indices)
-
+    train = time.time() - t0
     # ── 8. Evaluate ────────────────────────────────────────────────────────────
+    t0 = time.time()
     test_probs = trainer.predict_proba(X_test)
 
     if DataLoader.TARGET in test_corrected.columns:
@@ -136,13 +143,15 @@ def main():
         auprc_test = trainer.auprc_train
 
     reporter.print_performance(trainer.auprc_train, auprc_test)
-
+    evaluate = time.time() - t0
     # ── 9. Save outputs ────────────────────────────────────────────────────────
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
+    print(dataloading+combine+ weights+ preprocessortime+ train+ evaluate)
 
     print("\n✅ Pipeline complete!\n")
 
+    
 
 if __name__ == "__main__":
     main()
