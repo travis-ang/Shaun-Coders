@@ -1,18 +1,12 @@
-"""
-data_loader.py — Loads train and test CSVs, adds temporal index,
-and provides a combined dataframe with a split marker for later separation.
-"""
-
 import pandas as pd
-
+import re
+import numpy as np
 
 class DataLoader:
     TARGET    = "ChurnStatus"
     ID_COL    = "CustomerID"
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month"]
 
-
-    # Internal marker to track origin after combining
     _SPLIT_COL = "__is_test__"
 
     def __init__(self, train_path: str, test_path: str):
@@ -36,12 +30,11 @@ class DataLoader:
         return self.train_df, self.test_df
 
     def combine(self):
-        """Merge train and test into one dataframe with an origin marker."""
         train = self.train_df.copy()
         test  = self.test_df.copy()
 
-        train[self._SPLIT_COL] = 0  # 0 = train
-        test[self._SPLIT_COL]  = 1  # 1 = test
+        train[self._SPLIT_COL] = 0
+        test[self._SPLIT_COL]  = 1
 
         self.combined = (
             pd.concat([train, test], ignore_index=True)
@@ -52,7 +45,6 @@ class DataLoader:
         return self.combined
 
     def split(self, combined: pd.DataFrame):
-        """Split combined dataframe back into train and test using origin marker."""
         train = combined[combined[self._SPLIT_COL] == 0].drop(columns=[self._SPLIT_COL]).reset_index(drop=True)
         test  = combined[combined[self._SPLIT_COL] == 1].drop(columns=[self._SPLIT_COL]).reset_index(drop=True)
         return train, test
@@ -60,22 +52,25 @@ class DataLoader:
     # ── Helpers ────────────────────────────────────────────────────────────────
 
     def _normalise_categoricals(self):
-        """Strip whitespace and title-case all string columns so variants like
-        'One Year' and 'one year' are treated as the same category."""
+        """TRUE OPTIMIZATION: Only clean unique values, then map. Massive speedup over N elements."""
+        rgx_hyphen = re.compile(r'[-_]')
+        rgx_space = re.compile(r'\s+')
+
+        def clean_val(val):
+            if pd.isna(val) or not isinstance(val, str):
+                return val
+            s = val.replace('\xa0', ' ').strip().lower()
+            s = rgx_hyphen.sub(' ', s)
+            return rgx_space.sub(' ', s).strip()
+
         for df in [self.train_df, self.test_df]:
-            str_cols = [c for c in df.select_dtypes(include="object").columns if c != "Month"]
+            str_cols = [c for c in df.select_dtypes(include=["object"]).columns if c != "Month"]
             for col in str_cols:
-                df[col] = (df[col]
-    .str.replace('\xa0', ' ', regex=False)  # non-breaking spaces
-    .str.strip()
-    .str.lower()
-    .str.replace(r'[-_]', ' ', regex=True)  # hyphens and underscores → space
-    .str.replace(r'\s+', ' ', regex=True)   # collapse multiple spaces
-    .str.strip()                             # strip again after replacements
-)
+                uniques = df[col].dropna().unique()
+                clean_map = {u: clean_val(u) for u in uniques}
+                df[col] = df[col].map(clean_map).fillna(df[col])
 
     def _drop_constant_columns(self):
-        """Drop columns where train has only one unique value — they carry no signal."""
         constant_cols = [
             c for c in self.train_df.columns
             if c not in (self.TARGET, self.ID_COL, "Month")
@@ -91,8 +86,14 @@ class DataLoader:
         assert self.ID_COL in self.test_df.columns,  f"Missing '{self.ID_COL}' in test"
 
     def _add_month_index(self):
+        """Optimized: Map to_datetime over unique months only."""
         for df in [self.train_df, self.test_df]:
-            parsed = pd.to_datetime(df["Month"], format="%y-%b", errors="coerce")
+            unique_months = df["Month"].dropna().unique()
+            parsed_uniques = pd.to_datetime(pd.Series(unique_months), format="%y-%b", errors="coerce")
+            month_map = dict(zip(unique_months, parsed_uniques))
+            
+            parsed = df["Month"].map(month_map)
+            
             if parsed.isna().any():
                 import warnings
                 bad = df.loc[parsed.isna(), "Month"].unique().tolist()
