@@ -18,7 +18,7 @@ import numpy as np
 
 from data_loader                        import DataLoader
 from detection.DriftDetectorV2          import DriftDetectorV2
-from detection.multivariatetesting      import MultivariateMitigatorV2
+from detection.multivariate             import MultivariateMitigator
 from preprocessing.BasePreprocessor     import Preprocessor
 from trainer                            import Trainer
 from reporting.multivariateReporter     import MultivariateReporter
@@ -61,7 +61,7 @@ def main():
 
     print("\n🛠️  Mitigating drift (V2 experimental)...")
     t0        = time.time()
-    mitigator = MultivariateMitigatorV2()
+    mitigator = MultivariateMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,
