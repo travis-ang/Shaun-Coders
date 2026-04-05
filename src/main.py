@@ -5,7 +5,7 @@ Pipeline:
   1. Load train + test
   2. Combine into one dataframe
   3. Detect drift  (V2: univariate + multivariate)
-  4. Mitigate drift (V2: ZenMitigator + CBDT density-ratio weights)
+  4. Mitigate drift (V2: ZenMitigator + concept weighting + drift-robust features)
   5. Split back into train and test
   6. Preprocess (fit on train, transform both)
   7. Train LightGBM with drift-corrected sample weights
@@ -24,11 +24,11 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from data_loader                   import DataLoader
-from detection.DriftDetectorV2     import DriftDetectorV2
-from detection.multivariate        import MultivariateMitigator
+from data_loader                    import DataLoader
+from detection.DriftDetectorV2      import DriftDetectorV2
+from detection.multivariate         import MultivariateMitigator
 from preprocessing.BasePreprocessor import Preprocessor
-from trainer                       import Trainer
+from trainer                        import Trainer
 from reporting.multivariateReporter import MultivariateReporter
 
 warnings.filterwarnings("ignore")
@@ -46,14 +46,18 @@ def main():
     reporter = MultivariateReporter()
 
     # ── 1. Load ────────────────────────────────────────────────────────────────
+    t0 = time.time()
     print("\n📂 Loading data...")
     loader   = DataLoader(args.train_data_filepath, args.test_data_filepath)
     loader.load()
-    test_ids = loader.test_ids
+    test_ids    = loader.test_ids
+    dataloading = time.time() - t0
 
     # ── 2. Combine ─────────────────────────────────────────────────────────────
     print("\n🔗 Combining train + test...")
+    t0       = time.time()
     combined = loader.combine()
+    combine  = time.time() - t0
 
     # ── 3. Detect drift (V2) ───────────────────────────────────────────────────
     print("\n🔍 Detecting drift (V2: univariate + multivariate)...")
@@ -68,14 +72,11 @@ def main():
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
-    # Standard V1-style univariate report (unchanged format)
     reporter.print_drift_summary(drift_report, temporal_report, train_month_similarity)
-
-    # Additional V2 multivariate sections
     reporter.print_multivariate_summary(mv_report)
 
     # ── 4. Mitigate on combined (V2) ──────────────────────────────────────────
-    print("\n🛠️  Mitigating drift (V2: ZenMitigator + CBDT density-ratio)...")
+    print("\n🛠️  Mitigating drift (V2: ZenMitigator + concept weighting + drift-robust features)...")
     t0        = time.time()
     mitigator = MultivariateMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
@@ -92,21 +93,26 @@ def main():
 
     # ── 5. Split back ──────────────────────────────────────────────────────────
     print("✂️  Splitting back into train and test...")
+    t0 = time.time()
     train_corrected, test_corrected = loader.split(combined_corrected)
 
     is_train_mask = (combined["__is_test__"] == 0).values
     train_weights = sample_weights[is_train_mask]
+    weights       = time.time() - t0
 
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
-    preprocessor             = Preprocessor()
+    t0               = time.time()
+    preprocessor     = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
+    preprocessortime = time.time() - t0
 
     # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
+    t0      = time.time()
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
@@ -135,7 +141,10 @@ def main():
         trainer = Trainer()
         trainer.train(X_train_aug, y_train_aug, sample_weights=weights_aug, cat_feature_indices=preprocessor.cat_feature_indices)
 
+    train = time.time() - t0
+
     # ── 9. Evaluate ────────────────────────────────────────────────────────────
+    t0         = time.time()
     test_probs = trainer.predict_proba(X_test)
 
     if DataLoader.TARGET in test_corrected.columns:
@@ -145,12 +154,14 @@ def main():
         auprc_test = trainer.auprc_train
 
     reporter.print_performance(trainer.auprc_train, auprc_test)
+    evaluate = time.time() - t0
 
     # ── 10. Save outputs ───────────────────────────────────────────────────────
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 
-    # ── 10b. High-AUPRC drift-analysis export ─────────────────────────────────
+    print(f"\n⏱  Total runtime: {dataloading + combine + weights + preprocessortime + train + evaluate:.1f}s")
+
     if auprc_test > 0.95:
         print(f"\n✨ Test AUPRC {auprc_test:.4f} > 0.95 — exporting drift analysis CSV...")
         _export_drift_analysis(drift_report, temporal_report, mv_report, "drift_analysis.csv")
@@ -160,11 +171,6 @@ def main():
 
 
 def _export_drift_analysis(drift_report, temporal_report, mv_report, path: str):
-    """
-    Export a per-feature drift-analysis CSV when test AUPRC exceeds 0.95.
-    Combines univariate drift metrics with impact scores and concept-drift info
-    so we can investigate which columns to additionally engineer or drop.
-    """
     impact  = (mv_report or {}).get("impact", {})
     concept = (mv_report or {}).get("concept", {})
     drifted_concept_months = set((concept.get("drifted_months") or {}).keys())
