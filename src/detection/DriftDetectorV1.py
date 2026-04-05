@@ -17,6 +17,7 @@ class DriftDetectorV1:
         self.monthly_report = {}
         self.train_month_similarity = {}
         self._idx_to_label = {}
+        self.auprc: float = None   # set by detect() — LOO AUPRC on univariate features
         
         self._cache = {}
         self._test_cache = {}
@@ -89,7 +90,74 @@ class DriftDetectorV1:
         self._create_drift_report(train_months, cols)
         self._create_train_month_similarity_report(train_months, cols)
 
-        return self.drift_report, self.temporal_report, self.train_month_similarity 
+        # ── AUPRC estimate: LOO on raw univariate-encoded features ────────────
+        # Uses the globally factorized feature set produced by this detect() run.
+        # No drift correction applied — this is the pure univariate baseline.
+        self.auprc = self._compute_loo_auprc(combined, train_months, cols)
+
+        return self.drift_report, self.temporal_report, self.train_month_similarity
+
+    def _compute_loo_auprc(self, combined: pd.DataFrame, train_months: list, cols: list) -> float:
+        """
+        Leave-one-month-out AUPRC on the globally factorized feature set.
+
+        For each training month M:
+          - Train a LightGBM binary classifier on all other training months
+          - Evaluate on month M
+          - AUPRC is average_precision_score(y_true, y_prob)
+        The mean across months is self.auprc.
+
+        This gives a model-quality estimate BEFORE any drift mitigation is applied,
+        reflecting what the univariate detector alone can tell us about P(Y|X) stability.
+        Requires ChurnStatus in the combined DataFrame; returns None if absent.
+        """
+        if "ChurnStatus" not in combined.columns or len(train_months) < 3:
+            return None
+
+        try:
+            from lightgbm import LGBMClassifier
+            from sklearn.metrics import average_precision_score
+        except ImportError:
+            return None
+
+        feature_cols = [
+            c for c in cols
+            if c in combined.columns and combined[c].nunique() > 1
+        ]
+
+        train_df = combined[combined["__is_test__"] == 0].copy()
+
+        # Impute numeric columns with training median
+        for c in feature_cols:
+            if pd.api.types.is_numeric_dtype(train_df[c]):
+                med = train_df[c].median()
+                train_df[c] = train_df[c].fillna(med)
+            else:
+                train_df[c] = train_df[c].fillna(-1)
+
+        X_arr     = train_df[feature_cols].values.astype(float)
+        y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
+        month_arr = train_df["month_idx"].values
+
+        auprcs = []
+        for held_out in train_months:
+            mask       = month_arr == held_out
+            X_tr, y_tr = X_arr[~mask], y_arr[~mask]
+            X_ev, y_ev = X_arr[mask],  y_arr[mask]
+            if len(X_ev) == 0 or len(np.unique(y_ev)) < 2:
+                continue
+            try:
+                m = LGBMClassifier(
+                    verbosity=-1, objective="binary", is_unbalance=True,
+                    random_state=42, n_estimators=100,
+                )
+                m.fit(X_tr, y_tr)
+                auprc = float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
+                auprcs.append(auprc)
+            except Exception:
+                continue
+
+        return round(float(np.mean(auprcs)), 4) if auprcs else None
 
     def _create_temporal_report(self, months: list, cols: list):
         col_monthly = {} 
