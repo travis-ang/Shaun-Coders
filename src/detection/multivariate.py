@@ -145,18 +145,22 @@ class MultivariateDriftDetector(DriftDetectorV1):
         print("  [MV 6/6] Correlation drift (pairwise feature relationships)...")
         correlation_drift = self._compute_correlation_drift(combined, cols)
 
+        print("  [MV 7/7] OOD detection (Isolation Forest on test rows)...")
+        ood = self._compute_ood_detection(combined, cols)
+
         target  = self._compute_target_drift(combined)
         missing = self._compute_missing_drift(combined, ignore_cols)
 
         return {
-            "joint":            joint,
-            "temporal_mv":      temporal_mv,
-            "feature_tests":    feature_tests,
-            "impact":           impact,
-            "concept":          concept,
+            "joint":             joint,
+            "temporal_mv":       temporal_mv,
+            "feature_tests":     feature_tests,
+            "impact":            impact,
+            "concept":           concept,
             "correlation_drift": correlation_drift,
-            "target":           target,
-            "missing":          missing,
+            "ood":               ood,
+            "target":            target,
+            "missing":           missing,
         }
 
     # ── Four multivariate tests ───────────────────────────────────────────────
@@ -690,6 +694,151 @@ class MultivariateDriftDetector(DriftDetectorV1):
             "drifted_months":         drifted,
             "drift_type":             "concept_drift_present" if drifted else "covariate_only",
             "threshold_used":         round(thresh, 4),
+        }
+
+    # ── Section: OOD Detection ────────────────────────────────────────────────
+
+    def _compute_ood_detection(self, combined: pd.DataFrame, cols: list) -> dict:
+        """
+        Out-of-Distribution detection using Isolation Forest + Mahalanobis distance.
+
+        Isolation Forest:
+          - Fitted on training data only
+          - Scored on both train and test
+          - Anomaly score = average path length (shorter = more anomalous)
+          - OOD flag per row: score < threshold (5th percentile of train scores)
+
+        Mahalanobis distance:
+          - Fitted (mean + covariance) on training data only
+          - Measures how many standard deviations a test row is from the
+            training distribution, accounting for feature correlations
+          - More sensitive to linear structure than Isolation Forest
+
+        Reports:
+          - % of test rows flagged as OOD by each method
+          - Top features driving OOD scores (via permutation on IF scores)
+          - Per-month OOD rate in test (if months available)
+          - OOD severity: low (<10%), moderate (10-25%), high (>25%)
+        """
+        from sklearn.ensemble import IsolationForest
+        from sklearn.covariance import EllipticEnvelope
+
+        train_df = combined[combined["__is_test__"] == 0]
+        test_df  = combined[combined["__is_test__"] == 1]
+
+        num_cols = [
+            c for c in cols
+            if pd.api.types.is_numeric_dtype(combined[c])
+            and combined[c].nunique() > 2
+            and c in train_df.columns
+            and c in test_df.columns
+        ]
+
+        if len(num_cols) < 2:
+            return {"error": "Insufficient numeric features for OOD detection"}
+
+        # Impute with train medians only
+        train_imp = train_df[num_cols].copy()
+        test_imp  = test_df[num_cols].copy()
+        for c in num_cols:
+            med = float(train_imp[c].median())
+            train_imp[c] = train_imp[c].fillna(med)
+            test_imp[c]  = test_imp[c].fillna(med)
+
+        # Subsample train for fitting (IF scales poorly with N)
+        rng   = np.random.RandomState(self.random_state)
+        n_fit = min(5000, len(train_imp))
+        train_s = train_imp.iloc[rng.choice(len(train_imp), n_fit, replace=False)]
+
+        scaler  = StandardScaler()
+        X_train = scaler.fit_transform(train_s.values)
+        X_test  = scaler.transform(test_imp.values)
+        X_train_full = scaler.transform(train_imp.values)
+
+        # ── Isolation Forest ──────────────────────────────────────────────────
+        iso = IsolationForest(
+            n_estimators  = 100,
+            contamination = 0.05,
+            random_state  = self.random_state,
+            n_jobs        = -1,
+        )
+        iso.fit(X_train)
+
+        # score_samples: higher = more normal, lower = more anomalous
+        train_scores = iso.score_samples(X_train_full)
+        test_scores  = iso.score_samples(X_test)
+
+        # Threshold = 5th percentile of training scores
+        threshold     = float(np.percentile(train_scores, 5))
+        ood_mask_test = test_scores < threshold
+        ood_rate_test = float(ood_mask_test.mean())
+        ood_rate_train = float((train_scores < threshold).mean())  # should be ~0.05
+
+        # Severity
+        if ood_rate_test < 0.10:
+            severity = "low"
+        elif ood_rate_test < 0.25:
+            severity = "moderate"
+        else:
+            severity = "high"
+
+        # ── Feature importance for OOD (permutation) ─────────────────────────
+        # For each feature, shuffle it and measure how much avg OOD score changes
+        baseline_mean = float(test_scores.mean())
+        feature_importance = []
+        for i, col in enumerate(num_cols):
+            X_perm = X_test.copy()
+            X_perm[:, i] = rng.permutation(X_perm[:, i])
+            perm_scores = iso.score_samples(X_perm)
+            delta = float(baseline_mean - perm_scores.mean())  # positive = col contributes to OOD
+            feature_importance.append((col, round(delta, 4)))
+        feature_importance.sort(key=lambda x: x[1], reverse=True)
+
+        # ── Mahalanobis distance ──────────────────────────────────────────────
+        mahal_results = {}
+        try:
+            # EllipticEnvelope = robust covariance estimator + Mahalanobis
+            ee = EllipticEnvelope(
+                contamination = 0.05,
+                random_state  = self.random_state,
+                support_fraction = 0.9,
+            )
+            ee.fit(X_train)
+            mahal_test  = ee.mahalanobis(X_test)
+            mahal_train = ee.mahalanobis(X_train_full)
+            mahal_thresh = float(np.percentile(mahal_train, 95))
+            mahal_ood_mask = mahal_test > mahal_thresh
+            mahal_results = {
+                "ood_rate":       round(float(mahal_ood_mask.mean()), 4),
+                "mean_distance":  round(float(mahal_test.mean()), 4),
+                "threshold_p95":  round(mahal_thresh, 4),
+            }
+        except Exception:
+            mahal_results = {"error": "Mahalanobis fitting failed (likely singular covariance)"}
+
+        # ── Per-month OOD rate ────────────────────────────────────────────────
+        month_ood = {}
+        if "month_idx" in test_df.columns:
+            test_months = test_df["month_idx"].values
+            for m in sorted(np.unique(test_months)):
+                mask  = test_months == m
+                label = self._idx_to_label.get(m, str(m))
+                month_ood[label] = round(float(ood_mask_test[mask].mean()), 4)
+
+        return {
+            "n_train":              len(train_imp),
+            "n_test":               len(test_imp),
+            "n_features":           len(num_cols),
+            "isolation_forest": {
+                "ood_rate_test":    round(ood_rate_test, 4),
+                "ood_rate_train":   round(ood_rate_train, 4),
+                "threshold":        round(threshold, 4),
+                "severity":         severity,
+                "ood_detected":     ood_rate_test > 0.10,
+            },
+            "mahalanobis":          mahal_results,
+            "top_ood_features":     feature_importance[:10],
+            "month_ood_rates":      month_ood,
         }
 
     # ── Section: Correlation drift ───────────────────────────────────────────

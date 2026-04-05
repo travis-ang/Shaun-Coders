@@ -42,6 +42,7 @@ class MultivariateReporter(RobustReporter):
         self._print_impact(mv_report.get("impact", {}))
         self._print_concept(mv_report.get("concept", {}))
         self._print_correlation_drift(mv_report.get("correlation_drift", {}))
+        self._print_ood(mv_report.get("ood", {}))
         self._print_target(mv_report.get("target", {}))
         self._print_missing(mv_report.get("missing", {}))
 
@@ -301,6 +302,125 @@ class MultivariateReporter(RobustReporter):
             for feat, cnt in unstable[:5]:
                 bar = "█" * cnt
                 print(f"     {feat:<40} {cnt} drifted pairs  {bar}")
+
+    # ── Section: OOD Detection ───────────────────────────────────────────────
+
+    def _print_ood(self, ood: dict):
+        if not ood:
+            print(f"\n  🚨 OOD Detection: (no data)")
+            return
+        if "error" in ood:
+            print(f"\n  🚨 OOD Detection: {ood['error']}")
+            return
+
+        iso      = ood.get("isolation_forest", {})
+        mahal    = ood.get("mahalanobis", {})
+        severity = iso.get("severity", "unknown")
+        detected = iso.get("ood_detected", False)
+        flag     = f"OOD DETECTED ⚠  [{severity.upper()} severity]" if detected else "within normal range"
+
+        print(f"\n  🚨 Out-of-Distribution Detection — {flag}")
+        print(f"     {ood.get('n_train','?')} train rows  |  {ood.get('n_test','?')} test rows  "
+              f"|  {ood.get('n_features','?')} numeric features")
+        print(f"     OOD = test row whose feature values fall outside the training distribution.")
+        print(f"     High OOD rate → model is extrapolating, not interpolating.\n")
+
+        # Isolation Forest
+        print(f"  {'Method':<22} {'OOD Rate (test)':<18} {'Train baseline':<18} {'Severity'}")
+        print(f"  {'-'*22} {'-'*18} {'-'*18} {'-'*10}")
+        print(f"  {'Isolation Forest':<22} {iso.get('ood_rate_test', 0):<18.1%} "
+              f"{iso.get('ood_rate_train', 0):<18.1%} {severity}")
+
+        if "ood_rate" in mahal:
+            print(f"  {'Mahalanobis':<22} {mahal.get('ood_rate', 0):<18.1%} "
+                  f"{'(p95 threshold)':<18} {'—'}")
+        elif "error" in mahal:
+            print(f"  {'Mahalanobis':<22} {mahal['error']}")
+
+        # Top OOD-driving features
+        top_feats = ood.get("top_ood_features", [])
+        if top_feats:
+            print(f"\n     Top features driving OOD scores "
+                  f"(permutation importance on Isolation Forest):")
+            print(f"     {'Feature':<42} {'OOD Contribution'}")
+            print(f"     {'-'*42} {'-'*18}")
+            for feat, imp in top_feats[:8]:
+                bar  = "█" * max(1, round(imp * 200))
+                sign = "+" if imp >= 0 else ""
+                print(f"     {feat:<42} {sign}{imp:.4f}  {bar}")
+
+        # Per-month OOD rates
+        month_ood = ood.get("month_ood_rates", {})
+        if month_ood:
+            print(f"\n     OOD rate per test month:")
+            print(f"     {'Month':<14} {'OOD Rate':<12} {'Bar'}")
+            print(f"     {'-'*14} {'-'*12} {'-'*20}")
+            for month, rate in sorted(month_ood.items()):
+                bar  = "█" * max(1, round(rate * 40))
+                flag = " ⚠" if rate > 0.15 else ""
+                print(f"     {month:<14} {rate:<12.1%} {bar}{flag}")
+
+    # ── Section: Drift trajectory ────────────────────────────────────────────
+
+    def _print_drift_trajectory(self, drift_trajectory: dict):
+        if not drift_trajectory:
+            print(f"\n  📉 Drift Trajectory: (no data)")
+            return
+        if "error" in drift_trajectory:
+            print(f"\n  📉 Drift Trajectory: {drift_trajectory['error']}")
+            return
+
+        counts  = drift_trajectory.get("trajectory_counts", {})
+        n_total = drift_trajectory.get("n_features_analysed", 0)
+        features = drift_trajectory.get("features", {})
+
+        print(f"\n  📉 Drift Trajectory — HOW each feature drifted over time")
+        print(f"     {n_total} features analysed  |  PSI computed per month vs test distribution")
+        print(f"     Trajectory type explains the PATTERN of drift — changes what mitigation works best:\n")
+        print(f"     monotonic_increase → model going stale (recency weighting helps)")
+        print(f"     sudden_jump        → event-driven shift in one month (consider dropping that month)")
+        print(f"     oscillating        → seasonal pattern (month_sin/cos features handle this)")
+        print(f"     stable             → safe feature, no mitigation needed")
+        print(f"     gradual_mixed      → irregular drift, general reweighting applies\n")
+
+        # Summary counts
+        traj_order = ["monotonic_increase", "sudden_jump", "oscillating",
+                      "gradual_mixed", "monotonic_decrease", "stable"]
+        print(f"  {'Trajectory':<22} {'Count':>8} {'Bar'}")
+        print(f"  {'-'*22} {'-'*8} {'-'*25}")
+        for t in traj_order:
+            cnt = counts.get(t, 0)
+            if cnt == 0:
+                continue
+            bar = "█" * cnt
+            print(f"  {t:<22} {cnt:>8}  {bar}")
+
+        # Detail table — non-stable features ranked by max PSI
+        drifted = {
+            c: v for c, v in features.items()
+            if v["trajectory"] != "stable" and v["max_psi"] > 0.05
+        }
+        if not drifted:
+            print(f"\n     ✅ All features show stable PSI trajectories.")
+            return
+
+        ranked = sorted(drifted.items(), key=lambda x: x[1]["max_psi"], reverse=True)
+
+        print(f"\n  {'Feature':<38} {'Trajectory':<22} {'Max PSI':<10} "
+              f"{'Mean PSI':<10} {'Slope':<10} {'Trend p'}")
+        print(f"  {'-'*38} {'-'*22} {'-'*10} {'-'*10} {'-'*10} {'-'*10}")
+        for col, v in ranked[:20]:
+            slope_s = f"{v['trend_slope']:+.5f}"
+            print(f"  {col:<38} {v['trajectory']:<22} {v['max_psi']:<10.4f} "
+                  f"{v['mean_psi']:<10.4f} {slope_s:<10} {v['trend_p_value']:<10.6f}")
+
+        # PSI timeline for top 5 most drifted features
+        print(f"\n  PSI timeline (top 5 by max PSI):")
+        for col, v in ranked[:5]:
+            series = v["psi_series"]
+            vals   = "  ".join(f"{m}:{p:.3f}" for m, p in series.items())
+            print(f"  ▸ {col[:35]:<35} [{v['trajectory']}]")
+            print(f"    {vals}")
 
     # ── Section 5: Target drift ──────────────────────────────────────────────
 

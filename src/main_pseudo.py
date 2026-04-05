@@ -95,6 +95,14 @@ STRATEGIES = {
         "n_rounds":    10,
         "mode":        "standard",
     },
+    "consistent": {
+        "description": "7 rounds — only keep pseudo-labels that never flip across rounds",
+        "high_conf":   0.70,
+        "low_conf":    0.30,
+        "pseudo_w":    1.0,
+        "n_rounds":    7,
+        "mode":        "consistent",
+    },
 }
 
 
@@ -109,6 +117,48 @@ def parse_args():
         help="Pseudo-labeling strategy to use (default: asymmetric)",
     )
     return parser.parse_args()
+
+
+def pseudo_label_round_consistent(trainer, X_train, y_train, X_test, train_weights, cfg, round_i, label_history):
+    """
+    Consistent pseudo-labeling: only include test rows whose predicted label
+    has never flipped across any previous round it was confident enough to select.
+
+    label_history: dict {test_row_idx -> label assigned in first confident round}
+    Updates label_history in-place.
+    """
+    probs       = trainer.predict_proba(X_test)
+    high_conf   = cfg["high_conf"]
+    low_conf    = cfg["low_conf"]
+    pseudo_mask = (probs > high_conf) | (probs < low_conf)
+    cur_labels  = (probs > high_conf).astype(int)
+
+    consistent_indices = []
+    for i in np.where(pseudo_mask)[0]:
+        label = int(cur_labels[i])
+        if i not in label_history:
+            label_history[i] = label          # first time seen — register
+            consistent_indices.append(i)
+        elif label_history[i] == label:
+            consistent_indices.append(i)      # same label as before — keep
+        # else: label flipped — silently drop this row
+
+    n_total    = int(pseudo_mask.sum())
+    n_flipped  = n_total - len(consistent_indices)
+    n          = len(consistent_indices)
+    pseudo_labels = cur_labels[consistent_indices]
+
+    print(f"   Round {round_i}: {n_total} confident rows → {n_flipped} flipped (dropped) "
+          f"→ {n} consistent  ({int(pseudo_labels.sum())} churn, {int((pseudo_labels==0).sum())} no-churn)")
+
+    if n == 0:
+        return None
+
+    X_pseudo  = X_test[consistent_indices]
+    X_aug     = np.vstack([X_train, X_pseudo])
+    y_aug     = np.concatenate([y_train, pseudo_labels])
+    w_aug     = np.concatenate([train_weights, np.full(n, cfg["pseudo_w"])])
+    return X_aug, y_aug, w_aug, n
 
 
 def pseudo_label_round(trainer, X_train, y_train, X_test, train_weights, cfg, round_i):
@@ -236,10 +286,16 @@ def main():
 
     # ── Pseudo-labeling rounds ─────────────────────────────────────────────────
     print(f"\n🔁 Pseudo-labeling ({cfg['n_rounds']} rounds, strategy={args.strategy})...")
+    label_history = {}  # used only by consistent mode
     for round_i in range(1, cfg["n_rounds"] + 1):
-        result = pseudo_label_round(
-            trainer, X_train, y_train, X_test, train_weights, cfg, round_i
-        )
+        if cfg["mode"] == "consistent":
+            result = pseudo_label_round_consistent(
+                trainer, X_train, y_train, X_test, train_weights, cfg, round_i, label_history
+            )
+        else:
+            result = pseudo_label_round(
+                trainer, X_train, y_train, X_test, train_weights, cfg, round_i
+            )
         if result is None:
             print(f"   No pseudo labels selected — stopping early.")
             break
