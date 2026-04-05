@@ -4,12 +4,14 @@ main.py — NAISC Singtel 2026: Adaptive Drift Intelligence Challenge
 Pipeline:
   1. Load train + test
   2. Combine into one dataframe
-  3. Detect drift (train vs test + temporal within train)
-  4. Mitigate drift on the combined dataframe
+  3. Detect drift  (V2: univariate + multivariate)
+  4. Mitigate drift (V2: ZenMitigator + CBDT density-ratio weights)
   5. Split back into train and test
   6. Preprocess (fit on train, transform both)
-  7. Train LightGBM with sample weights
-  8. Evaluate + save outputs
+  7. Train LightGBM with drift-corrected sample weights
+  8. Iterative pseudo-labeling (3 rounds)
+  9. Evaluate + save outputs
+ 10. If test AUPRC > 0.95, export drift-analysis CSV for further investigation
 
 Usage:
     python ./src/main.py --train_data_filepath <path> --test_data_filepath <path>
@@ -19,13 +21,15 @@ import argparse
 import time
 import warnings
 
-from data_loader     import DataLoader
-from detection.DriftDetectorV1    import DriftDetectorV1
-from mitigation.ZenMitigator2000 import ZenMitigator2000 as BaseDriftMitigator
-from preprocessing.BasePreprocessor    import BasePreprocessor
+import numpy as np
+import pandas as pd
+
+from data_loader                   import DataLoader
+from detection.DriftDetectorV2     import DriftDetectorV2
+from detection.multivariate        import MultivariateMitigator
 from preprocessing.BasePreprocessor import Preprocessor
-from trainer         import Trainer
-from reporting.RobustReporter import RobustReporter
+from trainer                       import Trainer
+from reporting.multivariateReporter import MultivariateReporter
 
 warnings.filterwarnings("ignore")
 
@@ -39,40 +43,47 @@ def parse_args():
 
 def main():
     args     = parse_args()
-    reporter = RobustReporter()
+    reporter = MultivariateReporter()
 
     # ── 1. Load ────────────────────────────────────────────────────────────────
     print("\n📂 Loading data...")
-    loader            = DataLoader(args.train_data_filepath, args.test_data_filepath)
+    loader   = DataLoader(args.train_data_filepath, args.test_data_filepath)
     loader.load()
-    test_ids          = loader.test_ids
+    test_ids = loader.test_ids
 
     # ── 2. Combine ─────────────────────────────────────────────────────────────
     print("\n🔗 Combining train + test...")
     combined = loader.combine()
 
-    # ── 3. Detect drift ────────────────────────────────────────────────────────
-    print("\n🔍 Detecting drift...")
+    # ── 3. Detect drift (V2) ───────────────────────────────────────────────────
+    print("\n🔍 Detecting drift (V2: univariate + multivariate)...")
     t0       = time.time()
-    detector = DriftDetectorV1(alpha=0.05)
+    detector = DriftDetectorV2(alpha=0.05)
 
-    drift_report, temporal_report, train_month_similarity = detector.detect(combined, ignore_cols=DataLoader.DROP_COLS)
+    drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(
+        combined, ignore_cols=DataLoader.DROP_COLS
+    )
     drift_elapsed = time.time() - t0
 
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
+    # Standard V1-style univariate report (unchanged format)
     reporter.print_drift_summary(drift_report, temporal_report, train_month_similarity)
 
-    # ── 4. Mitigate on combined ────────────────────────────────────────────────
-    print("\n🛠️  Mitigating drift...")
+    # Additional V2 multivariate sections
+    reporter.print_multivariate_summary(mv_report)
+
+    # ── 4. Mitigate on combined (V2) ──────────────────────────────────────────
+    print("\n🛠️  Mitigating drift (V2: ZenMitigator + CBDT density-ratio)...")
     t0        = time.time()
-    mitigator = BaseDriftMitigator()
+    mitigator = MultivariateMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,
         temporal_report=temporal_report,
         train_month_similarity=train_month_similarity,
+        mv_report=mv_report,
     )
     mitigation_elapsed = time.time() - t0
 
@@ -83,7 +94,6 @@ def main():
     print("✂️  Splitting back into train and test...")
     train_corrected, test_corrected = loader.split(combined_corrected)
 
-    # Extract only the train sample weights (test rows not used in training)
     is_train_mask = (combined["__is_test__"] == 0).values
     train_weights = sample_weights[is_train_mask]
 
@@ -100,11 +110,11 @@ def main():
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
-    # ── 7b. Iterative Pseudo-labeling ─────────────────────────────────────────
-    HIGH_CONF    = 0.70
-    LOW_CONF     = 0.30
-    PSEUDO_W     = 1.0
-    N_ROUNDS     = 3
+    # ── 8. Iterative Pseudo-labeling ──────────────────────────────────────────
+    HIGH_CONF = 0.70
+    LOW_CONF  = 0.30
+    PSEUDO_W  = 1.0
+    N_ROUNDS  = 3
 
     for round_i in range(1, N_ROUNDS + 1):
         test_probs_cur = trainer.predict_proba(X_test)
@@ -117,7 +127,6 @@ def main():
         if pseudo_mask.sum() == 0:
             break
 
-        import numpy as np
         X_train_aug    = np.vstack([X_train, X_pseudo])
         y_train_aug    = np.concatenate([y_train, pseudo_labels])
         pseudo_weights = np.full(pseudo_mask.sum(), PSEUDO_W)
@@ -126,7 +135,7 @@ def main():
         trainer = Trainer()
         trainer.train(X_train_aug, y_train_aug, sample_weights=weights_aug, cat_feature_indices=preprocessor.cat_feature_indices)
 
-    # ── 8. Evaluate ────────────────────────────────────────────────────────────
+    # ── 9. Evaluate ────────────────────────────────────────────────────────────
     test_probs = trainer.predict_proba(X_test)
 
     if DataLoader.TARGET in test_corrected.columns:
@@ -137,11 +146,58 @@ def main():
 
     reporter.print_performance(trainer.auprc_train, auprc_test)
 
-    # ── 9. Save outputs ────────────────────────────────────────────────────────
+    # ── 10. Save outputs ───────────────────────────────────────────────────────
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 
+    # ── 10b. High-AUPRC drift-analysis export ─────────────────────────────────
+    if auprc_test > 0.95:
+        print(f"\n✨ Test AUPRC {auprc_test:.4f} > 0.95 — exporting drift analysis CSV...")
+        _export_drift_analysis(drift_report, temporal_report, mv_report, "drift_analysis.csv")
+        print("   Saved: drift_analysis.csv")
+
     print("\n✅ Pipeline complete!\n")
+
+
+def _export_drift_analysis(drift_report, temporal_report, mv_report, path: str):
+    """
+    Export a per-feature drift-analysis CSV when test AUPRC exceeds 0.95.
+    Combines univariate drift metrics with impact scores and concept-drift info
+    so we can investigate which columns to additionally engineer or drop.
+    """
+    impact  = (mv_report or {}).get("impact", {})
+    concept = (mv_report or {}).get("concept", {})
+    drifted_concept_months = set((concept.get("drifted_months") or {}).keys())
+
+    rows = []
+    all_cols = set(drift_report.keys()) | set(temporal_report.keys())
+
+    for col in sorted(all_cols):
+        dr  = drift_report.get(col, {})
+        tr  = temporal_report.get(col, {})
+        imp = impact.get(col, {})
+
+        rows.append({
+            "column":               col,
+            "drift_train_vs_test":  dr.get("drift", False),
+            "drift_psi":            dr.get("psi", float("nan")),
+            "drift_max_psi":        dr.get("max_psi", float("nan")),
+            "drift_p_value":        dr.get("p_value", float("nan")),
+            "drift_severity":       dr.get("severity", ""),
+            "drift_type":           dr.get("type", ""),
+            "drifted_train_months": dr.get("drifted_train_months", 0),
+            "total_train_months":   dr.get("total_train_months", 0),
+            "temporal_drift":       tr.get("drift", False),
+            "temporal_psi":         tr.get("psi", float("nan")),
+            "temporal_severity":    tr.get("severity", ""),
+            "impact_score":         imp.get("impact_score", float("nan")),
+            "gain_importance":      imp.get("gain_importance", float("nan")),
+            "concept_drift_months": len(drifted_concept_months),
+        })
+
+    pd.DataFrame(rows).sort_values("impact_score", ascending=False, na_position="last").to_csv(
+        path, index=False
+    )
 
 
 if __name__ == "__main__":
