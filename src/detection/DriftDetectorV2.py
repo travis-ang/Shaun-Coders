@@ -52,6 +52,10 @@ class DriftDetectorV2(MultivariateDriftDetector):
     density-ratio sample weighting and concept-drift month downweighting on top of
     ZenMitigator2000's proximity reweighting.
 
+    self.auprc — LOO AUPRC from multivariate concept drift analysis (mv_report["concept"]["avg_auprc"]).
+                 Compare with DriftDetectorV1.auprc (univariate baseline) to see how much
+                 multivariate drift detection changes the expected model performance.
+
     Constructor arguments are forwarded to DriftDetectorV1 / MultivariateDriftDetector:
         alpha                 — BH-corrected significance level (default 0.05)
         min_psi               — minimum PSI for practical drift (default 0.01)
@@ -61,4 +65,18 @@ class DriftDetectorV2(MultivariateDriftDetector):
         cbdt_n_estimators     — trees in the RF domain classifier (default 100)
         cbdt_auroc_threshold  — AUROC above which CBDT flags drift (default 0.60)
     """
-    pass
+
+    def detect(self, combined_df, ignore_cols):
+        drift_report, temporal_report, train_month_similarity, mv_report = super().detect(
+            combined_df, ignore_cols
+        )
+
+        # Surface multivariate concept-drift LOO AUPRC as self.auprc.
+        # This replaces the univariate LOO AUPRC set by DriftDetectorV1.detect()
+        # with the richer multivariate estimate computed by _compute_concept_drift.
+        concept    = (mv_report or {}).get("concept", {})
+        mv_auprc   = concept.get("avg_auprc")
+        if mv_auprc is not None:
+            self.auprc = mv_auprc
+
+        return drift_report, temporal_report, train_month_similarity, mv_report

@@ -60,12 +60,25 @@ def main():
     combine  = time.time() - t0
 
     # ── 3. Detect drift (V2) ───────────────────────────────────────────────────
+    # Subsample rows for detection only — keeps all months + train/test groups
+    # represented, cutting CBDT / LOO-AUPRC / per-feature test runtime by ~40%.
+    # Full combined is still used for mitigation and training below.
     print("\n🔍 Detecting drift (V2: univariate + multivariate)...")
-    t0       = time.time()
-    detector = DriftDetectorV2(alpha=0.05)
-
+    t0 = time.time()
+    combined_detect = (
+        combined
+        .groupby(["month_idx", "__is_test__"], group_keys=False)
+        .apply(lambda g: g.sample(frac=0.6, random_state=42))
+        .reset_index(drop=True)
+    )
+    detector = DriftDetectorV2(
+        alpha                = 0.05,
+        cbdt_n_estimators    = 50,    # default 100 — halves RF domain classifier cost
+        mmd_subsample        = 1000,  # default 2000 — halves MMD / CBDT subsample
+        n_pca_components     = 10,    # default 20 — halves PCA KS tests
+    )
     drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(
-        combined, ignore_cols=DataLoader.DROP_COLS
+        combined_detect, ignore_cols=DataLoader.DROP_COLS
     )
     drift_elapsed = time.time() - t0
 
@@ -99,6 +112,8 @@ def main():
     is_train_mask = (combined["__is_test__"] == 0).values
     train_weights = sample_weights[is_train_mask]
     weights       = time.time() - t0
+
+    reporter.print_mitigation_report(train_weights, mv_report, drift_report)
 
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")

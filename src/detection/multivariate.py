@@ -7,12 +7,15 @@ Provides two classes that plug into the existing pipeline:
     Subclasses DriftDetectorV1. detect() returns a 4-tuple:
       (drift_report, temporal_report, train_month_similarity, mv_report)
     mv_report contains six sections:
-      joint       — CBDT + MMD + PCA + Covariance (full train vs test)
-      temporal_mv — same four tests, first train month vs each later month
-      impact      — PSI x LightGBM gain importance (damage ranking)
-      concept     — leave-one-month-out AUPRC  (P(Y|X) stability)
-      target      — churn rate stability across months
-      missing     — null-rate drift across months / train vs test
+      joint         — CBDT + MMD + PCA + Covariance (full train vs test); CBDT AUROC is the multivariate drift flag
+      temporal_mv   — same four tests, leave-one-month-out (each month vs all other train months)
+      feature_tests — per-feature tests with automatic selection by distribution type:
+                        numeric  → KS / Anderson-Darling / Mann-Whitney / T-Test + Wasserstein / Hellinger / JS + summary stats
+                        categorical → Chi-Square + JS + Hellinger + new category count
+      impact        — PSI x LightGBM gain importance (damage ranking)
+      concept       — leave-one-month-out AUPRC  (P(Y|X) stability)
+      target        — churn rate stability across months
+      missing       — null-rate drift across months / train vs test
 
   MultivariateMitigator
     Wraps ZenMitigator2000 and adds CBDT density-ratio importance weighting.
@@ -115,30 +118,41 @@ class MultivariateDriftDetector(DriftDetectorV1):
         print("  [MV 1/6] Joint distribution (CBDT+MMD+PCA+Cov)...")
         joint = self._compare_multivariate(train_df, test_df, cols)
 
+        # ── Temporal MV: leave-one-month-out (each month vs all other train months)
+        # Rationale: anchoring to a fixed first/last month is fragile — if that
+        # anchor month is itself an outlier, every comparison is corrupted.
+        # LOO uses the pooled distribution of all OTHER months as the reference,
+        # so drift is flagged only when a month genuinely diverges from the bulk.
         temporal_mv = {}
+        train_only  = combined[combined["__is_test__"] == 0]
         if len(train_months) >= 2:
-            baseline_df = combined[combined["month_idx"] == train_months[0]]
-            for m in train_months[1:]:
-                label    = self._idx_to_label.get(m, str(m))
-                month_df = combined[combined["month_idx"] == m]
-                temporal_mv[label] = self._compare_multivariate(baseline_df, month_df, cols)
+            print("  [MV 2/6] Temporal multivariate (leave-one-month-out)...")
+            for m in train_months:
+                label      = self._idx_to_label.get(m, str(m))
+                month_df   = train_only[train_only["month_idx"] == m]
+                rest_df    = train_only[train_only["month_idx"] != m]
+                temporal_mv[label] = self._compare_multivariate(rest_df, month_df, cols)
 
-        print("  [MV 3/6] Drift impact score...")
+        print("  [MV 3/6] Per-feature statistical tests (type-aware)...")
+        feature_tests = self._compute_feature_mv_tests(combined, cols)
+
+        print("  [MV 4/6] Drift impact score...")
         impact = self._compute_drift_impact(combined, self.drift_report, ignore_cols)
 
-        print("  [MV 4/6] Concept drift (leave-one-month-out)...")
+        print("  [MV 5/6] Concept drift (leave-one-month-out)...")
         concept = self._compute_concept_drift(combined, ignore_cols)
 
         target  = self._compute_target_drift(combined)
         missing = self._compute_missing_drift(combined, ignore_cols)
 
         return {
-            "joint":       joint,
-            "temporal_mv": temporal_mv,
-            "impact":      impact,
-            "concept":     concept,
-            "target":      target,
-            "missing":     missing,
+            "joint":         joint,
+            "temporal_mv":   temporal_mv,
+            "feature_tests": feature_tests,
+            "impact":        impact,
+            "concept":       concept,
+            "target":        target,
+            "missing":       missing,
         }
 
     # ── Four multivariate tests ───────────────────────────────────────────────
@@ -273,7 +287,294 @@ class MultivariateDriftDetector(DriftDetectorV1):
             "drift":                frob_norm > 0.05,
         }
 
-    # ── Section 3: Drift impact score ────────────────────────────────────────
+    # ── Section 3: Per-feature type-aware tests ──────────────────────────────
+
+    def _compute_feature_mv_tests(self, combined: pd.DataFrame, cols: list) -> dict:
+        """
+        Per-feature multivariate drift tests with automatic test selection.
+
+        Test selection rationale:
+          Numeric — shape matters:
+            |skew| > 2 or excess_kurtosis > 7  →  Mann-Whitney U
+              rank-based, makes no distributional assumption; robust to heavy tails
+            excess_kurtosis 3–7 (kurtotic but not extreme) →  Anderson-Darling
+              gives extra weight to tails; catches outlier injection that KS misses
+            near-normal (|skew| ≤ 2, excess_k ≤ 3)  →  KS Test
+              sensitive to shifts anywhere in the CDF; non-parametric
+            T-Test always runs but is supplementary — means only, misses variance
+
+          Distance metrics always run (no p-value, magnitude-based):
+            Wasserstein   — earth mover, intuitive, continuous, unbounded
+            Hellinger     — bounded [0,1], symmetric, handles sparse bins
+            JS Divergence — bounded [0,1], symmetric, smoothed KL
+
+          Categorical:
+            Chi-Square    — standard frequency test (primary)
+            JS Divergence — handles zero-count categories gracefully
+            Hellinger     — complementary distance metric
+            New Categories — schema drift (unseen labels at inference)
+
+        Overall drift per feature:
+          Numeric:     flagged if ≥ 2 statistical tests have p < alpha
+          Categorical: flagged if chi-square drifted OR JS > 0.05
+        """
+        train_df = combined[combined["__is_test__"] == 0]
+        test_df  = combined[combined["__is_test__"] == 1]
+        results  = {}
+
+        for col in cols:
+            is_num = pd.api.types.is_numeric_dtype(combined[col])
+            ref    = train_df[col].dropna()
+            cur    = test_df[col].dropna()
+            if len(ref) < 10 or len(cur) < 5:
+                continue
+
+            entry = {
+                "col_type": "numeric" if is_num else "categorical",
+                "n_train":  int(len(ref)),
+                "n_test":   int(len(cur)),
+                "tests":    {},
+            }
+
+            if is_num:
+                ref_v   = ref.values.astype(float)
+                cur_v   = cur.values.astype(float)
+                ref_std = max(float(ref_v.std()), 1e-9)
+
+                # ── Statistical tests (p-value) ───────────────────────────
+                ks_s, ks_p = stats.ks_2samp(ref_v, cur_v)
+                entry["tests"]["ks"] = {
+                    "statistic": round(float(ks_s), 4),
+                    "p_value":   round(float(ks_p), 6),
+                    "drifted":   float(ks_p) < self.alpha,
+                    "note":      "general CDF shape, non-parametric",
+                }
+
+                try:
+                    ad   = stats.anderson_ksamp([ref_v, cur_v])
+                    ad_p = float(ad.significance_level) / 100.0
+                    entry["tests"]["anderson_darling"] = {
+                        "statistic": round(float(ad.statistic), 4),
+                        "p_value":   round(ad_p, 6),
+                        "drifted":   ad_p < self.alpha,
+                        "note":      "tail-sensitive; better for outlier injection",
+                    }
+                except Exception:
+                    pass
+
+                try:
+                    mw_s, mw_p = stats.mannwhitneyu(ref_v, cur_v, alternative="two-sided")
+                    entry["tests"]["mann_whitney"] = {
+                        "statistic": round(float(mw_s), 4),
+                        "p_value":   round(float(mw_p), 6),
+                        "drifted":   float(mw_p) < self.alpha,
+                        "note":      "rank-based; robust to skew and heavy tails",
+                    }
+                except Exception:
+                    pass
+
+                try:
+                    t_s, t_p = stats.ttest_ind(ref_v, cur_v, equal_var=False)
+                    entry["tests"]["t_test"] = {
+                        "statistic": round(float(t_s), 4),
+                        "p_value":   round(float(t_p), 6),
+                        "drifted":   float(t_p) < self.alpha,
+                        "note":      "parametric mean shift only; misses shape/variance",
+                    }
+                except Exception:
+                    pass
+
+                # ── Distance metrics (magnitude) ──────────────────────────
+                try:
+                    wass     = float(stats.wasserstein_distance(ref_v, cur_v))
+                    wass_n   = wass / ref_std
+                    entry["tests"]["wasserstein"] = {
+                        "score":   round(wass_n, 4),
+                        "raw":     round(wass, 4),
+                        "drifted": wass_n > 0.1,
+                        "note":    "earth mover distance, normalized by ref std",
+                    }
+                except Exception:
+                    pass
+
+                hell = self._hellinger_numeric(ref_v, cur_v)
+                entry["tests"]["hellinger"] = {
+                    "score":   round(hell, 4),
+                    "drifted": hell > 0.1,
+                    "note":    "bounded [0,1], symmetric, handles sparse bins",
+                }
+
+                js = self._js_numeric(ref_v, cur_v)
+                entry["tests"]["js_divergence"] = {
+                    "score":   round(js, 4),
+                    "drifted": js > 0.05,
+                    "note":    "symmetric KL, bounded [0,1], smoothed for zero counts",
+                }
+
+                # ── Summary statistics ────────────────────────────────────
+                entry["summary"] = {
+                    "mean_shift_norm":   round(abs(float(cur_v.mean())   - float(ref_v.mean()))   / ref_std, 4),
+                    "median_shift_norm": round(abs(float(np.median(cur_v)) - float(np.median(ref_v))) / ref_std, 4),
+                    "std_ratio":         round(float(cur_v.std()) / ref_std, 4),
+                    "ref_range":         [round(float(ref_v.min()), 4), round(float(ref_v.max()), 4)],
+                    "cur_range":         [round(float(cur_v.min()), 4), round(float(cur_v.max()), 4)],
+                    "range_expanded":    bool(float(cur_v.min()) < float(ref_v.min()) or
+                                             float(cur_v.max()) > float(ref_v.max())),
+                }
+
+                # ── Test recommendation ───────────────────────────────────
+                try:
+                    skewness = abs(float(stats.skew(ref_v)))
+                    excess_k = float(stats.kurtosis(ref_v))
+                except Exception:
+                    skewness, excess_k = 0.0, 0.0
+
+                if skewness > 2.0 or excess_k > 7.0:
+                    rec, dist, rationale = (
+                        "mann_whitney", "skewed/heavy-tailed",
+                        f"|skew|={skewness:.2f} or excess_kurt={excess_k:.1f} → rank-based test"
+                    )
+                elif excess_k > 3.0:
+                    rec, dist, rationale = (
+                        "anderson_darling", "kurtotic",
+                        f"excess_kurt={excess_k:.1f} → tail-sensitive test"
+                    )
+                else:
+                    rec, dist, rationale = (
+                        "ks", "near-normal",
+                        f"|skew|={skewness:.2f}, excess_kurt={excess_k:.1f} → KS covers full CDF"
+                    )
+
+                p_vals  = [v["p_value"] for v in entry["tests"].values() if "p_value" in v]
+                n_sig   = sum(1 for p in p_vals if p < self.alpha)
+                entry.update({
+                    "recommended_test":  rec,
+                    "distribution_type": dist,
+                    "rec_rationale":     rationale,
+                    "drift_votes":       n_sig,
+                    "overall_drift":     n_sig >= 2,
+                    "rec_drifted":       entry["tests"].get(rec, {}).get("drifted", False),
+                })
+
+            else:
+                ref_v = ref.astype(str)
+                cur_v = cur.astype(str)
+
+                chi2_res = self._chi_square_mv(ref_v, cur_v)
+                entry["tests"]["chi_square"] = {
+                    **chi2_res,
+                    "note": "frequency comparison; industry standard for categorical",
+                }
+
+                js = self._js_categorical(ref_v, cur_v)
+                entry["tests"]["js_divergence"] = {
+                    "score":   round(js, 4),
+                    "drifted": js > 0.05,
+                    "note":    "symmetric, bounded [0,1], handles zero counts better than KL",
+                }
+
+                hell = self._hellinger_categorical(ref_v, cur_v)
+                entry["tests"]["hellinger"] = {
+                    "score":   round(hell, 4),
+                    "drifted": hell > 0.1,
+                    "note":    "symmetric, bounded [0,1], closely related to JS",
+                }
+
+                ref_cats = set(ref_v.unique())
+                cur_cats = set(cur_v.unique())
+                new_cats = sorted(cur_cats - ref_cats)
+                entry["tests"]["new_categories"] = {
+                    "count":      len(new_cats),
+                    "categories": new_cats[:5],
+                    "drifted":    len(new_cats) > 0,
+                    "note":       "schema drift — unseen labels at inference",
+                }
+
+                entry.update({
+                    "recommended_test":  "chi_square",
+                    "distribution_type": "categorical",
+                    "rec_rationale":     "categorical data → Chi-Square is the standard",
+                    "drift_votes":       sum([chi2_res["drifted"], js > 0.05,
+                                             hell > 0.1, len(new_cats) > 0]),
+                    "overall_drift":     chi2_res["drifted"] or js > 0.05,
+                    "rec_drifted":       chi2_res["drifted"],
+                })
+
+            results[col] = entry
+
+        return results
+
+    # ── Distance / divergence helpers ─────────────────────────────────────────
+
+    def _hellinger_numeric(self, ref: np.ndarray, cur: np.ndarray, n_bins: int = 20) -> float:
+        lo   = min(ref.min(), cur.min())
+        hi   = max(ref.max(), cur.max())
+        if hi <= lo:
+            return 0.0
+        bins  = np.linspace(lo, hi, n_bins + 1)
+        p, _  = np.histogram(ref, bins=bins)
+        q, _  = np.histogram(cur, bins=bins)
+        p     = (p.astype(float) + 1e-9) / (p.sum() + 1e-9 * n_bins)
+        q     = (q.astype(float) + 1e-9) / (q.sum() + 1e-9 * n_bins)
+        return float(np.sqrt(0.5 * np.sum((np.sqrt(p) - np.sqrt(q)) ** 2)))
+
+    def _js_numeric(self, ref: np.ndarray, cur: np.ndarray, n_bins: int = 20) -> float:
+        lo   = min(ref.min(), cur.min())
+        hi   = max(ref.max(), cur.max())
+        if hi <= lo:
+            return 0.0
+        bins  = np.linspace(lo, hi, n_bins + 1)
+        p, _  = np.histogram(ref, bins=bins)
+        q, _  = np.histogram(cur, bins=bins)
+        p     = (p.astype(float) + 1e-9) / (p.sum() + 1e-9 * n_bins)
+        q     = (q.astype(float) + 1e-9) / (q.sum() + 1e-9 * n_bins)
+        m     = 0.5 * (p + q)
+        return float(np.clip(0.5 * (np.sum(p * np.log(p / m)) + np.sum(q * np.log(q / m))), 0.0, 1.0))
+
+    def _hellinger_categorical(self, ref: pd.Series, cur: pd.Series) -> float:
+        cats  = sorted(set(ref.unique()) | set(cur.unique()))
+        rc    = ref.value_counts()
+        cc    = cur.value_counts()
+        p     = np.array([rc.get(c, 0) + 1e-9 for c in cats])
+        q     = np.array([cc.get(c, 0) + 1e-9 for c in cats])
+        p    /= p.sum();  q /= q.sum()
+        return float(np.sqrt(0.5 * np.sum((np.sqrt(p) - np.sqrt(q)) ** 2)))
+
+    def _js_categorical(self, ref: pd.Series, cur: pd.Series) -> float:
+        cats  = sorted(set(ref.unique()) | set(cur.unique()))
+        rc    = ref.value_counts()
+        cc    = cur.value_counts()
+        p     = np.array([rc.get(c, 0) + 1e-9 for c in cats])
+        q     = np.array([cc.get(c, 0) + 1e-9 for c in cats])
+        p    /= p.sum();  q /= q.sum()
+        m     = 0.5 * (p + q)
+        return float(np.clip(0.5 * (np.sum(p * np.log(p / m)) + np.sum(q * np.log(q / m))), 0.0, 1.0))
+
+    def _chi_square_mv(self, ref: pd.Series, cur: pd.Series) -> dict:
+        cats     = sorted(set(ref.unique()) | set(cur.unique()))
+        rc       = ref.value_counts()
+        cc       = cur.value_counts()
+        obs      = np.array([cc.get(c, 0) for c in cats], dtype=float)
+        expected = np.array([rc.get(c, 0) for c in cats], dtype=float)
+        if obs.sum() == 0 or expected.sum() == 0:
+            return {"statistic": 0.0, "p_value": 1.0, "drifted": False}
+        expected = expected / expected.sum() * obs.sum()
+        # Collapse bins with expected < 5 (chi-square assumption)
+        mask     = expected >= 5
+        if mask.sum() >= 2:
+            obs      = obs[mask]
+            expected = expected[mask]
+        try:
+            chi2, p = stats.chisquare(obs, f_exp=expected)
+            return {
+                "statistic": round(float(chi2), 4),
+                "p_value":   round(float(p), 6),
+                "drifted":   float(p) < self.alpha,
+            }
+        except Exception:
+            return {"statistic": 0.0, "p_value": 1.0, "drifted": False}
+
+    # ── Section 4: Drift impact score ────────────────────────────────────────
 
     def _compute_drift_impact(self, combined, drift_report_univariate, ignore_cols):
         """PSI × LightGBM gain importance = predicted damage per feature."""

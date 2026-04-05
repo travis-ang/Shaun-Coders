@@ -38,6 +38,7 @@ class MultivariateReporter(RobustReporter):
 
         self._print_joint(mv_report.get("joint", {}))
         self._print_temporal_mv(mv_report.get("temporal_mv", {}))
+        self._print_feature_tests(mv_report.get("feature_tests", {}))
         self._print_impact(mv_report.get("impact", {}))
         self._print_concept(mv_report.get("concept", {}))
         self._print_target(mv_report.get("target", {}))
@@ -106,7 +107,7 @@ class MultivariateReporter(RobustReporter):
             return
 
         drifted = {m: r for m, r in temporal_mv.items() if r.get("overall_drift")}
-        print(f"\n  📆 Temporal Multivariate (each month vs first month)  "
+        print(f"\n  📆 Temporal Multivariate (leave-one-out: each month vs all other train months)  "
               f"— {len(drifted)}/{len(temporal_mv)} months drifted")
 
         print(f"\n  {'Month':<14} {'CBDT AUROC':<14} {'MMD²':<14} {'PCA drifted PCs':<18} "
@@ -125,6 +126,85 @@ class MultivariateReporter(RobustReporter):
             mmd2  = mmd.get("score", float("nan"))
             frob  = cov.get("frobenius_norm", float("nan"))
             print(f"  {month:<14} {auroc:<14.4f} {mmd2:<14.6f} {pca_s:<18} {frob:<12.4f} {votes:<8} {flag}")
+
+    # ── Section 2b: Per-feature type-aware tests ────────────────────────────
+
+    def _print_feature_tests(self, feature_tests: dict):
+        if not feature_tests:
+            print(f"\n  🧪 Per-Feature Tests: (no data)")
+            return
+
+        drifted = {c: v for c, v in feature_tests.items() if v.get("overall_drift")}
+        numeric = {c: v for c, v in feature_tests.items() if v.get("col_type") == "numeric"}
+        categ   = {c: v for c, v in feature_tests.items() if v.get("col_type") == "categorical"}
+
+        print(f"\n  🧪 Per-Feature Statistical Tests  "
+              f"({len(drifted)}/{len(feature_tests)} features drifted  |  "
+              f"{len(numeric)} numeric, {len(categ)} categorical)")
+        print(f"     Drift flag = ≥2 statistical tests with p < α  (numeric)  "
+              f"or  chi-square / JS flagged  (categorical)")
+        print(f"     Recommended test auto-selected by distribution shape — "
+              f"see 'Rec' column")
+
+        if not drifted:
+            print("     ✅ No features flagged by per-feature multi-test.")
+            return
+
+        # ── Summary table: drifted features ──────────────────────────────────
+        ranked = sorted(drifted.items(), key=lambda x: x[1].get("drift_votes", 0), reverse=True)
+
+        print(f"\n  {'Feature':<38} {'Type':<12} {'Dist':<20} {'Rec Test':<16} "
+              f"{'Votes':<8} {'Rec Drifted?'}")
+        print(f"  {'-'*38} {'-'*12} {'-'*20} {'-'*16} {'-'*8} {'-'*12}")
+        for col, v in ranked:
+            dist  = v.get("distribution_type", "?")[:19]
+            rec   = v.get("recommended_test", "?")[:15]
+            votes = v.get("drift_votes", 0)
+            rec_d = "YES ⚠" if v.get("rec_drifted") else "no"
+            print(f"  {col:<38} {v['col_type']:<12} {dist:<20} {rec:<16} {votes:<8} {rec_d}")
+
+        # ── Detailed breakdown: top 10 drifted ───────────────────────────────
+        print(f"\n  Detailed test results for top drifted features:")
+        for col, v in ranked[:10]:
+            print(f"\n  ▸ {col}  [{v['col_type']}]  dist={v.get('distribution_type','?')}  "
+                  f"recommended={v.get('recommended_test','?')}")
+            print(f"    Rationale: {v.get('rec_rationale','')}")
+
+            tests = v.get("tests", {})
+
+            # p-value tests
+            pval_tests = {k: t for k, t in tests.items() if "p_value" in t}
+            if pval_tests:
+                print(f"    {'Test':<20} {'Statistic':>12} {'p-value':>12} {'α=0.05':>8} {'Note'}")
+                print(f"    {'-'*20} {'-'*12} {'-'*12} {'-'*8} {'-'*35}")
+                for tname, t in pval_tests.items():
+                    flag = "DRIFT ⚠" if t["drifted"] else "ok"
+                    marker = " ◄ RECOMMENDED" if tname == v.get("recommended_test") else ""
+                    print(f"    {tname:<20} {t['statistic']:>12.4f} {t['p_value']:>12.6f} "
+                          f"{flag:>8}  {t.get('note','')[:35]}{marker}")
+
+            # distance metrics
+            dist_tests = {k: t for k, t in tests.items() if "score" in t}
+            if dist_tests:
+                print(f"    {'Metric':<20} {'Score':>12} {'Drifted?':>12}")
+                print(f"    {'-'*20} {'-'*12} {'-'*12}")
+                for tname, t in dist_tests.items():
+                    flag = "DRIFT ⚠" if t["drifted"] else "ok"
+                    print(f"    {tname:<20} {t['score']:>12.4f} {flag:>12}  {t.get('note','')[:45]}")
+
+            # new categories (categorical only)
+            if "new_categories" in tests:
+                nc = tests["new_categories"]
+                if nc["count"] > 0:
+                    print(f"    New categories ({nc['count']}): {nc['categories']}")
+
+            # summary stats (numeric only)
+            summ = v.get("summary", {})
+            if summ:
+                print(f"    Summary: mean_shift={summ.get('mean_shift_norm','?'):.3f}σ  "
+                      f"median_shift={summ.get('median_shift_norm','?'):.3f}σ  "
+                      f"std_ratio={summ.get('std_ratio','?'):.3f}  "
+                      f"range_expanded={summ.get('range_expanded','?')}")
 
     # ── Section 3: Drift impact ──────────────────────────────────────────────
 
@@ -203,6 +283,162 @@ class MultivariateReporter(RobustReporter):
                 dev      = deviations.get(month, 0.0)
                 flag_str = "FLAG ⚠" if month in flagged else ""
                 print(f"  {month:<14} {rate:<14.4f} {dev:<12.4f} {flag_str}")
+
+    # ── New public method: mitigation analysis (sections #2, #3, #4) ────────
+
+    def print_mitigation_report(
+        self,
+        train_weights,
+        mv_report: dict,
+        drift_report: dict,
+    ):
+        """
+        Print the three mitigation-focused report sections:
+          #2  Sample weight distribution — proves mitigation changed something
+          #3  Concept drift timeline     — month AUPRC + weight actually applied
+          #4  Drift-feature interaction  — CBDT importance × univariate PSI
+        """
+        import numpy as np  # local import keeps module-level clean
+
+        print(f"\n{DIVIDER}")
+        print("                    MITIGATION ANALYSIS (V2)")
+        print(DIVIDER)
+        self._print_weight_distribution(np.asarray(train_weights))
+        self._print_concept_timeline(mv_report)
+        self._print_drift_feature_interaction(drift_report, mv_report)
+        print(f"\n{DIVIDER}")
+
+    # ── Section #2: Sample weight distribution ───────────────────────────────
+
+    def _print_weight_distribution(self, w):
+        import numpy as np
+
+        n    = len(w)
+        up   = int((w > 1.05).sum())
+        down = int((w < 0.95).sum())
+        neut = n - up - down
+
+        print(f"\n  ⚖️   Sample Weight Distribution  ({n} training rows)")
+        print(f"      Min  : {w.min():.4f}   Max  : {w.max():.4f}   "
+              f"Mean : {w.mean():.4f}   Std  : {w.std():.4f}")
+        print(f"      Upweighted   (> 1.05) : {up:>7} rows  ({100*up/n:.1f}%)"
+              f"  — ZenMitigator pulled these closer to test distribution")
+        print(f"      Neutral (0.95 – 1.05) : {neut:>7} rows  ({100*neut/n:.1f}%)")
+        print(f"      Downweighted (< 0.95) : {down:>7} rows  ({100*down/n:.1f}%)"
+              f"  — rows far from test distribution de-emphasised")
+
+        pcts = [1, 5, 25, 50, 75, 95, 99]
+        vals = [float(v) for v in (w * 1.0).flatten().__class__
+                ] if False else [float(np.percentile(w, p)) for p in pcts]
+        header = "   ".join(f"P{p:<4}" for p in pcts)
+        values = "   ".join(f"{v:<6.4f}" for v in vals)
+        print(f"\n      Percentiles:  {header}")
+        print(f"                    {values}")
+
+    # ── Section #3: Concept drift timeline ───────────────────────────────────
+
+    def _print_concept_timeline(self, mv_report: dict):
+        import numpy as np
+
+        if not mv_report:
+            print(f"\n  📈 Concept Drift Timeline: (no mv_report passed)")
+            return
+        concept = mv_report.get("concept", {})
+        if not concept or "error" in concept:
+            print(f"\n  📈 Concept Drift Timeline: (no data)")
+            return
+
+        month_auprc    = concept.get("month_auprc", {})
+        avg_auprc      = concept.get("avg_auprc")
+        drifted_months = concept.get("drifted_months", {})
+
+        if not month_auprc or not avg_auprc or avg_auprc <= 0:
+            print(f"\n  📈 Concept Drift Timeline: (insufficient data)")
+            return
+
+        print(f"\n  📈 Concept Drift Timeline  "
+              f"(Month AUPRC → continuous sample weight applied)")
+        print(f"      Avg AUPRC : {avg_auprc:.4f}   "
+              f"Weight formula : clip(AUPRC_month / avg, 0.10, 2.00)")
+        print(f"      Months with weight < 1.0 are downweighted — model saw them "
+              f"as less reliable signal for P(Y|X).\n")
+
+        print(f"  {'Month':<14} {'AUPRC':<12} {'Raw Ratio':<14} "
+              f"{'Weight Applied':<18} {'Effect':<16} {'Concept Drift?'}")
+        print(f"  {'-'*14} {'-'*12} {'-'*14} {'-'*18} {'-'*16} {'-'*14}")
+
+        for month, auprc in sorted(month_auprc.items()):
+            if math.isnan(auprc):
+                print(f"  {month:<14} {'nan':<12} {'nan':<14} {'nan':<18}")
+                continue
+            ratio  = auprc / avg_auprc
+            weight = float(np.clip(ratio, 0.1, 2.0))
+            if weight > 1.05:
+                effect = "upweighted ↑"
+            elif weight < 0.95:
+                effect = "downweighted ↓"
+            else:
+                effect = "neutral"
+            flag = "DRIFT ⚠" if month in drifted_months else "ok"
+            print(f"  {month:<14} {auprc:<12.4f} {ratio:<14.4f} "
+                  f"{weight:<18.4f} {effect:<16} {flag}")
+
+    # ── Section #4: Drift-feature interaction ────────────────────────────────
+
+    def _print_drift_feature_interaction(
+        self, drift_report: dict, mv_report: dict
+    ):
+        if not drift_report or not mv_report:
+            print(f"\n  🔀 Drift-Feature Interaction: (no data)")
+            return
+
+        joint       = mv_report.get("joint", {})
+        cbdt        = joint.get("cbdt", {})
+        top_drivers = cbdt.get("top_drift_drivers", [])
+
+        if not top_drivers:
+            print(f"\n  🔀 Drift-Feature Interaction: (no CBDT drivers available)")
+            return
+
+        print(f"\n  🔀 Drift-Feature Interaction  "
+              f"(CBDT domain-classifier importance  ×  univariate PSI)")
+        print(f"      Features that score high on BOTH axes are the most dangerous:")
+        print(f"      high PSI  = the feature distribution shifted between train and test")
+        print(f"      high CBDT = the model relies on this feature to separate domains")
+        print(f"      Together  = model trained on a feature that looks different at inference.\n")
+
+        rows = []
+        for feat, cbdt_imp in top_drivers:
+            dr       = drift_report.get(feat, {})
+            psi      = dr.get("psi", 0.0) or 0.0
+            if math.isnan(psi):
+                psi = 0.0
+            # Interaction score: CBDT importance scaled by (1 + PSI)
+            interaction = cbdt_imp * (1.0 + psi)
+            drifted     = dr.get("drift", False)
+            severity    = dr.get("severity", "—")
+            rows.append((feat, cbdt_imp, psi, interaction, drifted, severity))
+
+        rows.sort(key=lambda x: x[3], reverse=True)
+
+        print(f"  {'Feature':<42} {'CBDT Imp':<12} {'PSI':<10} "
+              f"{'Interaction':<14} {'Drifted?':<10} {'Severity'}")
+        print(f"  {'-'*42} {'-'*12} {'-'*10} {'-'*14} {'-'*10} {'-'*10}")
+
+        for feat, cbdt_imp, psi, interaction, drifted, severity in rows[:15]:
+            flag   = "YES ⚠" if drifted else "no"
+            marker = " ★ HIGH RISK" if drifted and cbdt_imp > 0.05 else ""
+            print(f"  {feat:<42} {cbdt_imp:<12.4f} {psi:<10.4f} "
+                  f"{interaction:<14.4f} {flag:<10} {severity}{marker}")
+
+        both = [(f, c, p, i) for f, c, p, i, d, _ in rows if d]
+        print()
+        if both:
+            print(f"      ⚠  {len(both)} CBDT-important feature(s) also have univariate drift.")
+            print(f"         V2 mitigates these via within-month z-scores and PSI-anchor ratio features.")
+        else:
+            print(f"      ✅ No CBDT-important features overlap with univariate drift — "
+                  f"joint distribution shifts are structural, not feature-level.")
 
     # ── Section 6: Missing value drift ──────────────────────────────────────
 
