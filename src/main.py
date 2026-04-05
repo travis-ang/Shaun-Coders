@@ -155,7 +155,7 @@ def main():
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 
-    print(f"\n⏱  Total runtime: {dataloading + combine + weights + preprocessortime + train + evaluate:.1f}s")
+    print(f"\n⏱  Total runtime: {dataloading + combine + drift_elapsed + mitigation_elapsed + weights + preprocessortime + train + evaluate:.1f}s")
 
     print("\n✅ Pipeline complete!\n")
 
