@@ -94,7 +94,7 @@ def main():
     HIGH_CONF = 0.70
     LOW_CONF  = 0.30
     PSEUDO_W  = 1.0
-    N_ROUNDS  = 3
+    N_ROUNDS  = 7  # tuned: 7 rounds optimal (tested 3/5/7/10 — peaked at 7)
 
     for round_i in range(1, N_ROUNDS + 1):
         test_probs_cur = trainer.predict_proba(X_test)
