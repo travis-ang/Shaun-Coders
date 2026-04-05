@@ -41,6 +41,7 @@ class MultivariateReporter(RobustReporter):
         self._print_feature_tests(mv_report.get("feature_tests", {}))
         self._print_impact(mv_report.get("impact", {}))
         self._print_concept(mv_report.get("concept", {}))
+        self._print_correlation_drift(mv_report.get("correlation_drift", {}))
         self._print_target(mv_report.get("target", {}))
         self._print_missing(mv_report.get("missing", {}))
 
@@ -256,6 +257,50 @@ class MultivariateReporter(RobustReporter):
                 status = "CONCEPT DRIFT ⚠" if month in drifted_months else "ok"
                 delta_s = f"{delta:+.4f}" if not math.isnan(delta) else "nan"
                 print(f"  {month:<14} {auprc:<12.4f} {delta_s:<12} {status}")
+
+    # ── Section: Correlation drift ───────────────────────────────────────────
+
+    def _print_correlation_drift(self, correlation_drift: dict):
+        if not correlation_drift:
+            print(f"\n  🔗 Correlation Drift: (no data)")
+            return
+        if "error" in correlation_drift:
+            print(f"\n  🔗 Correlation Drift: {correlation_drift['error']}")
+            return
+
+        n_tested  = correlation_drift.get("n_pairs_tested", 0)
+        n_drifted = correlation_drift.get("n_pairs_drifted", 0)
+        mean_d    = correlation_drift.get("mean_delta", 0.0)
+        stable    = correlation_drift.get("overall_stable", True)
+        flag      = "STABLE" if stable else f"DRIFT DETECTED ⚠  ({n_drifted} pairs changed)"
+
+        print(f"\n  🔗 Correlation Drift (Pairwise Feature Relationships) — {flag}")
+        print(f"     {n_tested} pairs tested  |  mean |Δr| = {mean_d:.4f}  "
+              f"|  flagged: delta > 0.15 AND Fisher z-test p < α")
+        print(f"     A drifted pair means the MODEL's learned interaction between")
+        print(f"     two features is no longer valid at inference time.")
+
+        top_pairs = correlation_drift.get("top_drifted_pairs", [])
+        drifted   = [p for p in top_pairs if p["drifted"]]
+
+        if not drifted:
+            print(f"     ✅ No significant pairwise correlation changes detected.")
+        else:
+            print(f"\n  {'Feature 1':<32} {'Feature 2':<32} {'r_train':>8} {'r_test':>8} "
+                  f"{'|Δr|':>8} {'p-value':>10} {'Direction'}")
+            print(f"  {'-'*32} {'-'*32} {'-'*8} {'-'*8} {'-'*8} {'-'*10} {'-'*12}")
+            for p in drifted[:15]:
+                print(f"  {p['feature_1']:<32} {p['feature_2']:<32} "
+                      f"{p['r_train']:>8.4f} {p['r_test']:>8.4f} "
+                      f"{p['delta']:>8.4f} {p['p_value']:>10.6f} {p['direction']}")
+
+        unstable = correlation_drift.get("unstable_features", [])
+        if unstable:
+            print(f"\n     Most structurally unstable features "
+                  f"(appear in most drifted pairs):")
+            for feat, cnt in unstable[:5]:
+                bar = "█" * cnt
+                print(f"     {feat:<40} {cnt} drifted pairs  {bar}")
 
     # ── Section 5: Target drift ──────────────────────────────────────────────
 

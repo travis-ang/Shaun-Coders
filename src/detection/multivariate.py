@@ -142,17 +142,21 @@ class MultivariateDriftDetector(DriftDetectorV1):
         print("  [MV 5/6] Concept drift (leave-one-month-out)...")
         concept = self._compute_concept_drift(combined, ignore_cols)
 
+        print("  [MV 6/6] Correlation drift (pairwise feature relationships)...")
+        correlation_drift = self._compute_correlation_drift(combined, cols)
+
         target  = self._compute_target_drift(combined)
         missing = self._compute_missing_drift(combined, ignore_cols)
 
         return {
-            "joint":         joint,
-            "temporal_mv":   temporal_mv,
-            "feature_tests": feature_tests,
-            "impact":        impact,
-            "concept":       concept,
-            "target":        target,
-            "missing":       missing,
+            "joint":            joint,
+            "temporal_mv":      temporal_mv,
+            "feature_tests":    feature_tests,
+            "impact":           impact,
+            "concept":          concept,
+            "correlation_drift": correlation_drift,
+            "target":           target,
+            "missing":          missing,
         }
 
     # ── Four multivariate tests ───────────────────────────────────────────────
@@ -686,6 +690,119 @@ class MultivariateDriftDetector(DriftDetectorV1):
             "drifted_months":         drifted,
             "drift_type":             "concept_drift_present" if drifted else "covariate_only",
             "threshold_used":         round(thresh, 4),
+        }
+
+    # ── Section: Correlation drift ───────────────────────────────────────────
+
+    def _compute_correlation_drift(self, combined: pd.DataFrame, cols: list, top_n: int = 20) -> dict:
+        """
+        Pairwise Pearson correlation drift between train and test.
+
+        For each pair of numeric features:
+          - Compute Pearson r on train, Pearson r on test
+          - Delta = |r_test - r_train|
+          - Fisher z-test p-value to assess statistical significance of the change
+          - Flag pair if delta > 0.15 AND p < alpha
+
+        Reports:
+          - Top drifted pairs ranked by delta
+          - Overall correlation stability score (mean delta across all pairs)
+          - Which features appear most often in drifted pairs (most structurally unstable)
+        """
+        train_df = combined[combined["__is_test__"] == 0]
+        test_df  = combined[combined["__is_test__"] == 1]
+
+        num_cols = [
+            c for c in cols
+            if pd.api.types.is_numeric_dtype(combined[c])
+            and combined[c].nunique() > 2
+            and c in train_df.columns
+            and c in test_df.columns
+        ]
+
+        if len(num_cols) < 2:
+            return {"error": "Insufficient numeric features for correlation analysis"}
+
+        # Impute with train medians only
+        train_imp = train_df[num_cols].copy()
+        test_imp  = test_df[num_cols].copy()
+        for c in num_cols:
+            med = float(train_imp[c].median())
+            train_imp[c] = train_imp[c].fillna(med)
+            test_imp[c]  = test_imp[c].fillna(med)
+
+        # Subsample for speed (correlation stable with ~2000 rows)
+        rng = np.random.RandomState(self.random_state)
+        n_tr = min(2000, len(train_imp))
+        n_te = min(2000, len(test_imp))
+        train_s = train_imp.iloc[rng.choice(len(train_imp), n_tr, replace=False)]
+        test_s  = test_imp.iloc[rng.choice(len(test_imp),  n_te, replace=False)]
+
+        corr_train = train_s.corr(method="pearson")
+        corr_test  = test_s.corr(method="pearson")
+
+        n_tr_full = len(train_df)
+        n_te_full = len(test_df)
+
+        drifted_pairs = []
+        all_deltas    = []
+        feature_drift_count = {c: 0 for c in num_cols}
+
+        for i in range(len(num_cols)):
+            for j in range(i + 1, len(num_cols)):
+                c1, c2 = num_cols[i], num_cols[j]
+                r_tr = float(corr_train.loc[c1, c2])
+                r_te = float(corr_test.loc[c1, c2])
+
+                if np.isnan(r_tr) or np.isnan(r_te):
+                    continue
+
+                delta = abs(r_te - r_tr)
+                all_deltas.append(delta)
+
+                # Fisher z-transformation test for significance
+                # z = (z1 - z2) / sqrt(1/(n1-3) + 1/(n2-3))
+                try:
+                    z1  = np.arctanh(np.clip(r_tr, -0.9999, 0.9999))
+                    z2  = np.arctanh(np.clip(r_te, -0.9999, 0.9999))
+                    se  = np.sqrt(1.0 / (n_tr_full - 3) + 1.0 / (n_te_full - 3))
+                    z   = (z1 - z2) / se
+                    p   = float(2 * (1 - stats.norm.cdf(abs(z))))
+                except Exception:
+                    p = 1.0
+
+                drifted = delta > 0.15 and p < self.alpha
+                if drifted:
+                    feature_drift_count[c1] += 1
+                    feature_drift_count[c2] += 1
+
+                drifted_pairs.append({
+                    "feature_1":  c1,
+                    "feature_2":  c2,
+                    "r_train":    round(r_tr, 4),
+                    "r_test":     round(r_te, 4),
+                    "delta":      round(delta, 4),
+                    "p_value":    round(p, 6),
+                    "drifted":    drifted,
+                    "direction":  "weakened" if abs(r_te) < abs(r_tr) else "strengthened",
+                })
+
+        drifted_pairs.sort(key=lambda x: x["delta"], reverse=True)
+        n_drifted = sum(1 for p in drifted_pairs if p["drifted"])
+
+        # Most structurally unstable features (appear in most drifted pairs)
+        unstable_features = sorted(
+            [(c, cnt) for c, cnt in feature_drift_count.items() if cnt > 0],
+            key=lambda x: x[1], reverse=True
+        )
+
+        return {
+            "n_pairs_tested":      len(drifted_pairs),
+            "n_pairs_drifted":     n_drifted,
+            "mean_delta":          round(float(np.mean(all_deltas)), 4) if all_deltas else 0.0,
+            "overall_stable":      n_drifted == 0,
+            "top_drifted_pairs":   drifted_pairs[:top_n],
+            "unstable_features":   unstable_features[:10],
         }
 
     # ── Section 5: Target distribution drift ─────────────────────────────────
