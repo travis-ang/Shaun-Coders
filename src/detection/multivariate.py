@@ -118,20 +118,17 @@ class MultivariateDriftDetector(DriftDetectorV1):
         print("  [MV 1/6] Joint distribution (CBDT+MMD+PCA+Cov)...")
         joint = self._compare_multivariate(train_df, test_df, cols)
 
-        # ── Temporal MV: leave-one-month-out (each month vs all other train months)
-        # Rationale: anchoring to a fixed first/last month is fragile — if that
-        # anchor month is itself an outlier, every comparison is corrupted.
-        # LOO uses the pooled distribution of all OTHER months as the reference,
-        # so drift is flagged only when a month genuinely diverges from the bulk.
+        # ── Temporal MV: first-month as reference (each subsequent month vs month 1)
         temporal_mv = {}
         train_only  = combined[combined["__is_test__"] == 0]
         if len(train_months) >= 2:
-            print("  [MV 2/6] Temporal multivariate (leave-one-month-out)...")
-            for m in train_months:
-                label      = self._idx_to_label.get(m, str(m))
-                month_df   = train_only[train_only["month_idx"] == m]
-                rest_df    = train_only[train_only["month_idx"] != m]
-                temporal_mv[label] = self._compare_multivariate(rest_df, month_df, cols)
+            print("  [MV 2/6] Temporal multivariate (first-month reference)...")
+            first_month = train_months[0]
+            ref_df      = train_only[train_only["month_idx"] == first_month]
+            for m in train_months[1:]:
+                label    = self._idx_to_label.get(m, str(m))
+                month_df = train_only[train_only["month_idx"] == m]
+                temporal_mv[label] = self._compare_multivariate(ref_df, month_df, cols)
 
         print("  [MV 3/6] Per-feature statistical tests (type-aware)...")
         feature_tests = self._compute_feature_mv_tests(combined, cols)
@@ -629,14 +626,14 @@ class MultivariateDriftDetector(DriftDetectorV1):
     # ── Section 4: Concept drift ─────────────────────────────────────────────
 
     def _compute_concept_drift(self, combined, ignore_cols):
-        """Leave-one-month-out AUPRC to detect P(Y|X) instability."""
+        """First-month-reference AUPRC to detect P(Y|X) instability."""
         if "ChurnStatus" not in combined.columns:
             return {"error": "ChurnStatus not available"}
 
         train_df     = combined[combined["__is_test__"] == 0].copy()
         train_months = sorted(train_df["month_idx"].unique())
-        if len(train_months) < 3:
-            return {"error": "Need >= 3 training months"}
+        if len(train_months) < 2:
+            return {"error": "Need >= 2 training months"}
 
         feature_cols = [
             c for c in train_df.columns
@@ -658,11 +655,15 @@ class MultivariateDriftDetector(DriftDetectorV1):
         y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
         month_arr = train_df["month_idx"].values
 
+        # Train once on the first month, evaluate on every subsequent month
+        first_month  = train_months[0]
+        first_mask   = month_arr == first_month
+        X_tr, y_tr   = X_arr[first_mask], y_arr[first_mask]
+
         month_auprc = {}
-        for held_out in train_months:
+        for held_out in train_months[1:]:
             mask       = month_arr == held_out
-            X_tr, y_tr = X_arr[~mask], y_arr[~mask]
-            X_ev, y_ev = X_arr[mask],  y_arr[mask]
+            X_ev, y_ev = X_arr[mask], y_arr[mask]
             if len(X_ev) == 0 or len(np.unique(y_ev)) < 2:
                 continue
             try:

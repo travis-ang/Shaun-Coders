@@ -108,7 +108,7 @@ class MultivariateReporter(RobustReporter):
             return
 
         drifted = {m: r for m, r in temporal_mv.items() if r.get("overall_drift")}
-        print(f"\n  📆 Temporal Multivariate (leave-one-out: each month vs all other train months)  "
+        print(f"\n  📆 Temporal Multivariate (first-month reference: each month vs month 1)  "
               f"— {len(drifted)}/{len(temporal_mv)} months drifted")
 
         print(f"\n  {'Month':<14} {'CBDT AUROC':<14} {'MMD²':<14} {'PCA drifted PCs':<18} "
