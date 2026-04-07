@@ -37,13 +37,17 @@ def main():
     args     = parse_args()
     reporter = MultivariateReporter()
 
+    t0 = time.time()
     print("\n📂 Loading data...")
     loader   = DataLoader(args.train_data_filepath, args.test_data_filepath)
     loader.load()
-    test_ids = loader.test_ids
+    test_ids    = loader.test_ids
+    dataloading = time.time() - t0
 
     print("\n🔗 Combining train + test...")
+    t0       = time.time()
     combined = loader.combine()
+    combine  = time.time() - t0
 
     print("\n🔍 Detecting drift (V2)...")
     t0       = time.time()
@@ -75,22 +79,28 @@ def main():
     reporter.print_runtime(drift_elapsed, mitigation_elapsed)
 
     print("✂️  Splitting back into train and test...")
+    t0 = time.time()
     train_corrected, test_corrected = loader.split(combined_corrected)
 
     is_train_mask = (combined["__is_test__"] == 0).values
     train_weights = sample_weights[is_train_mask]
+    weights       = time.time() - t0
 
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")
 
     print("⚙️  Preprocessing...")
-    preprocessor             = Preprocessor()
+    t0               = time.time()
+    preprocessor     = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
+    preprocessortime = time.time() - t0
 
     print("🚀 Training LightGBM with drift-corrected sample weights...")
+    t0      = time.time()
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
+    # pseudo-labeling is included in train time
     HIGH_CONF = 0.70
     LOW_CONF  = 0.30
     PSEUDO_W  = 1.0
@@ -115,6 +125,9 @@ def main():
         trainer = Trainer()
         trainer.train(X_train_aug, y_train_aug, sample_weights=weights_aug, cat_feature_indices=preprocessor.cat_feature_indices)
 
+    train = time.time() - t0
+
+    t0         = time.time()
     test_probs = trainer.predict_proba(X_test)
 
     if DataLoader.TARGET in test_corrected.columns:
@@ -124,9 +137,12 @@ def main():
         auprc_test = trainer.auprc_train
 
     reporter.print_performance(trainer.auprc_train, auprc_test)
+    evaluate = time.time() - t0
 
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
+
+    print(f"\n⏱  Total runtime: {dataloading + combine + drift_elapsed + mitigation_elapsed + weights + preprocessortime + train + evaluate:.1f}s")
 
     print("\n✅ Pipeline complete!\n")
 
