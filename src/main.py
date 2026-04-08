@@ -1,19 +1,13 @@
 """
-main.py — NAISC Singtel 2026: Adaptive Drift Intelligence Challenge
+main_v2.py — Experimental pipeline using MultivariateMitigatorV2.
 
-Pipeline (V1: univariate drift detection):
-  1. Load train + test
-  2. Combine into one dataframe
-  3. Detect drift  (V1: univariate — KS / Chi-Square / PSI per feature)
-  4. Mitigate drift (ZenMitigator2000: proximity + temporal reweighting)
-  5. Split back into train and test
-  6. Preprocess (fit on train, transform both)
-  7. Train LightGBM with drift-corrected sample weights
-  8. Iterative pseudo-labeling (3 rounds)
-  9. Evaluate + save outputs
+Adds on top of main.py (V2):
+  - Temporal trend residual features
+  - Stable PCA component features
+  - Domain-adversarial feature removal
 
 Usage:
-    python ./src/main.py --train_data_filepath <path> --test_data_filepath <path>
+    /opt/anaconda3/bin/python3 src/main_v2.py --train_data_filepath public_data/train.csv --test_data_filepath public_data/test.csv
 """
 
 import argparse
@@ -22,12 +16,12 @@ import warnings
 
 import numpy as np
 
-from data_loader                    import DataLoader
-from detection.DriftDetectorV1      import DriftDetectorV1
-from mitigation.ZenMitigator2000    import ZenMitigator2000
-from preprocessing.BasePreprocessor import Preprocessor
-from trainer                        import Trainer
-from reporting.RobustReporter       import RobustReporter
+from data_loader                        import DataLoader
+from detection.DriftDetectorV2          import DriftDetectorV2
+from detection.multivariate             import MultivariateMitigator
+from preprocessing.BasePreprocessor     import Preprocessor
+from trainer                            import Trainer
+from reporting.multivariateReporter     import MultivariateReporter
 
 warnings.filterwarnings("ignore")
 
@@ -41,9 +35,8 @@ def parse_args():
 
 def main():
     args     = parse_args()
-    reporter = RobustReporter()
+    reporter = MultivariateReporter()
 
-    # ── 1. Load ────────────────────────────────────────────────────────────────
     t0 = time.time()
     print("\n📂 Loading data...")
     loader   = DataLoader(args.train_data_filepath, args.test_data_filepath)
@@ -51,17 +44,15 @@ def main():
     test_ids    = loader.test_ids
     dataloading = time.time() - t0
 
-    # ── 2. Combine ─────────────────────────────────────────────────────────────
     print("\n🔗 Combining train + test...")
     t0       = time.time()
     combined = loader.combine()
     combine  = time.time() - t0
 
-    # ── 3. Detect drift (V1) ───────────────────────────────────────────────────
-    print("\n🔍 Detecting drift (V1: univariate)...")
+    print("\n🔍 Detecting drift (V2)...")
     t0       = time.time()
-    detector = DriftDetectorV1(alpha=0.05)
-    drift_report, temporal_report, train_month_similarity = detector.detect(
+    detector = DriftDetectorV2(alpha=0.05)
+    drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(
         combined, ignore_cols=DataLoader.DROP_COLS
     )
     drift_elapsed = time.time() - t0
@@ -70,23 +61,23 @@ def main():
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
     reporter.print_drift_summary(drift_report, temporal_report, train_month_similarity)
+    reporter.print_multivariate_summary(mv_report)
 
-    # ── 4. Mitigate ────────────────────────────────────────────────────────────
-    print("\n🛠️  Mitigating drift (ZenMitigator2000)...")
+    print("\n🛠️  Mitigating drift (V2 experimental)...")
     t0        = time.time()
-    mitigator = ZenMitigator2000()
+    mitigator = MultivariateMitigator()
     combined_corrected, sample_weights = mitigator.mitigate(
         combined,
         drift_report=drift_report,
         temporal_report=temporal_report,
         train_month_similarity=train_month_similarity,
+        mv_report=mv_report,
     )
     mitigation_elapsed = time.time() - t0
 
     reporter.print_mitigation_summary(mitigator.mitigation_log)
     reporter.print_runtime(drift_elapsed, mitigation_elapsed)
 
-    # ── 5. Split back ──────────────────────────────────────────────────────────
     print("✂️  Splitting back into train and test...")
     t0 = time.time()
     train_corrected, test_corrected = loader.split(combined_corrected)
@@ -98,24 +89,22 @@ def main():
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")
 
-    # ── 6. Preprocess ──────────────────────────────────────────────────────────
     print("⚙️  Preprocessing...")
     t0               = time.time()
     preprocessor     = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
     preprocessortime = time.time() - t0
 
-    # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
     t0      = time.time()
     trainer = Trainer()
     trainer.train(X_train, y_train, sample_weights=train_weights, cat_feature_indices=preprocessor.cat_feature_indices)
 
-    # ── 8. Iterative Pseudo-labeling ──────────────────────────────────────────
+    # pseudo-labeling is included in train time
     HIGH_CONF = 0.70
     LOW_CONF  = 0.30
     PSEUDO_W  = 1.0
-    N_ROUNDS  = 3
+    N_ROUNDS  = 7  # tuned: 7 rounds optimal (tested 3/5/7/10 — peaked at 7)
 
     for round_i in range(1, N_ROUNDS + 1):
         test_probs_cur = trainer.predict_proba(X_test)
@@ -138,7 +127,6 @@ def main():
 
     train = time.time() - t0
 
-    # ── 9. Evaluate ────────────────────────────────────────────────────────────
     t0         = time.time()
     test_probs = trainer.predict_proba(X_test)
 
@@ -151,7 +139,6 @@ def main():
     reporter.print_performance(trainer.auprc_train, auprc_test)
     evaluate = time.time() - t0
 
-    # ── 10. Save outputs ───────────────────────────────────────────────────────
     trainer.save("model.joblib")
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
 
