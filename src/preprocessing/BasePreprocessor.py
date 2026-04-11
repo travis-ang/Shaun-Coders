@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import LabelEncoder, QuantileTransformer
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -18,13 +17,12 @@ class BasePreprocessor:
         self.eng_params          = {}
         self.feature_cols        = []
         self.cat_feature_indices = []
-        self.qt                  = None
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         self.feature_cols = [c for c in train_df.columns if c not in self.DROP_COLS]
 
-        X_train = train_df[self.feature_cols].copy()
-        X_test  = test_df[[c for c in self.feature_cols if c in test_df.columns]].copy()
+        X_train = train_df[self.feature_cols]
+        X_test  = test_df[[c for c in self.feature_cols if c in test_df.columns]]
 
         y_train = (train_df[self.TARGET].str.strip().str.lower() == "yes").astype(int).values
 
@@ -33,9 +31,6 @@ class BasePreprocessor:
 
         X_train = self._engineer_features(X_train, fit=True)
         X_test  = self._engineer_features(X_test,  fit=False)
-
-        X_train = self._quantile_transform(X_train, fit=True)
-        X_test  = self._quantile_transform(X_test,  fit=False)
 
         X_train = self._encode(X_train, fit=True)
         X_test  = self._encode(X_test,  fit=False)
@@ -47,47 +42,53 @@ class BasePreprocessor:
         return X_train.values, y_train, X_test.values
 
     def _impute(self, df: pd.DataFrame, fit: bool):
-        for col in df.columns:
-            if pd.api.types.is_numeric_dtype(df[col]):
-                if fit:
-                    self.fill_values[col] = df[col].median()
-                df[col] = df[col].fillna(self.fill_values.get(col, 0))
-            else:
-                if fit:
-                    mode = df[col].mode()
-                    self.fill_values[col] = mode[0] if not mode.empty else "Unknown"
-                df[col] = df[col].fillna(self.fill_values.get(col, "Unknown"))
+        num_cols = df.select_dtypes(include=np.number).columns.tolist()
+        cat_cols = df.select_dtypes(exclude=np.number).columns.tolist()
+
+        if fit:
+            self.fill_values["__num__"] = df[num_cols].median()
+            self.fill_values["__cat__"] = {
+                col: (df[col].mode()[0] if not df[col].mode().empty else "Unknown")
+                for col in cat_cols
+            }
+
+        if num_cols:
+            df[num_cols] = df[num_cols].fillna(self.fill_values.get("__num__", 0))
+        if cat_cols:
+            df[cat_cols] = df[cat_cols].fillna(self.fill_values.get("__cat__", {}))
+
         return df
 
     def _engineer_features(self, df: pd.DataFrame, fit: bool) -> pd.DataFrame:
         cols = set(df.columns)
+        # Sort to guarantee deterministic column matching across runs
+        num_cols_sorted = sorted(c for c in cols if pd.api.types.is_numeric_dtype(df[c]))
+        num_cols_set    = set(num_cols_sorted)
 
-        def find(col_name, *keywords):
-            if col_name and col_name in cols:
-                return col_name
+        def find(*keywords):
             for kw in keywords:
-                for c in cols:
-                    if kw.lower() in c.lower() and pd.api.types.is_numeric_dtype(df[c]):
+                kw_lower = kw.lower()
+                for c in num_cols_sorted:
+                    if kw_lower in c.lower():
                         return c
             return None
 
         def is_numeric(col):
-            return col and col in cols and pd.api.types.is_numeric_dtype(df[col])
+            return col is not None and col in num_cols_set
 
-        tenure_col   = find(None, "tenure")
-        monthly_col  = find(None, "monthlycharg", "monthly_charg")
-        t_charges    = find(None, "totalcharges", "total_charges")
-        t_revenue    = find(None, "totalrevenue", "total_revenue")
-        t_refunds    = find(None, "totalrefund",  "total_refund", "refund")
-        clv_col      = find(None, "lifetimevalue", "lifetime_value", "clv")
-        referral_col = find(None, "numberofreferral", "referrals", "referral")
+        tenure_col   = find("tenure")
+        monthly_col  = find("monthlycharg", "monthly_charg")
+        t_charges    = find("totalcharges", "total_charges")
+        t_revenue    = find("totalrevenue", "total_revenue")
+        t_refunds    = find("totalrefund",  "total_refund", "refund")
+        clv_col      = find("lifetimevalue", "lifetime_value", "clv")
+        referral_col = find("numberofreferral", "referrals", "referral")
 
         eps = 1e-9
 
         if is_numeric(tenure_col):
             tenure = df[tenure_col].clip(lower=1)
-            total_cols = [c for c in cols if "total" in c.lower()
-                          and pd.api.types.is_numeric_dtype(df[c])]
+            total_cols = [c for c in num_cols_sorted if "total" in c.lower()]
             for col in total_cols:
                 feat = f"fe_{col}_per_month"
                 df[feat] = (df[col] / tenure).astype(np.float32)
@@ -100,9 +101,8 @@ class BasePreprocessor:
             df["fe_refund_rate"] = (df[t_refunds] / (df[t_revenue].abs() + eps)).astype(np.float32)
 
         if is_numeric(t_revenue):
-            for col in cols:
-                if ("extra" in col.lower() or "longdistance" in col.lower() or "long_distance" in col.lower()) \
-                        and is_numeric(col) and col != t_revenue:
+            for col in num_cols_sorted:
+                if col != t_revenue and ("extra" in col.lower() or "longdistance" in col.lower() or "long_distance" in col.lower()):
                     feat = f"fe_{col}_pct_rev"
                     df[feat] = (df[col] / (df[t_revenue].abs() + eps)).astype(np.float32)
 
@@ -116,7 +116,7 @@ class BasePreprocessor:
             self.eng_params["binary_cols"] = [
                 c for c in cols
                 if df[c].dtype == object
-                and set(df[c].str.strip().dropna().unique()).issubset({"yes", "no"})
+                and set(df[c].dropna().head(10_000).str.strip().unique()).issubset({"yes", "no"})
             ]
         binary_cols = [c for c in self.eng_params.get("binary_cols", []) if c in cols]
         if binary_cols:
@@ -131,44 +131,18 @@ class BasePreprocessor:
 
         return df
 
-    def _quantile_transform(self, df: pd.DataFrame, fit: bool) -> pd.DataFrame:
-        num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-        if not num_cols:
-            return df
-        if fit:
-            self.qt = QuantileTransformer(
-                output_distribution="normal",
-                n_quantiles=min(1000, len(df)),
-                random_state=42,
-            )
-            df[num_cols] = self.qt.fit_transform(df[num_cols])
-        else:
-            df[num_cols] = self.qt.transform(df[num_cols])
-        return df
-
     def _encode(self, df: pd.DataFrame, fit: bool):
         cat_cols = df.select_dtypes(include=["object", "category"]).columns
         for col in cat_cols:
             if fit:
-                le = LabelEncoder()
-                df[col] = le.fit_transform(df[col].astype(str))
-                self.encoders[col] = le
+                df[col] = df[col].astype("category")
+                self.encoders[col] = df[col].cat.categories
             else:
                 if col not in self.encoders:
                     continue
-                le = self.encoders[col]
-                known = set(le.classes_)
-                values = df[col].astype(str)
-                unseen = set(values.unique()) - known
-                if unseen:
-                    import warnings
-                    warnings.warn(
-                        f"[BasePreprocessor] Column '{col}' has unseen categories: {unseen}. "
-                        f"Encoding as -1.",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
-                df[col] = values.apply(lambda x: le.transform([x])[0] if x in known else -1)
+                df[col] = pd.Categorical(df[col], categories=self.encoders[col])
+            # cat.codes is vectorised, unseen/NaN → -1, no per-row loop
+            df[col] = df[col].cat.codes
         return df
 
 
@@ -233,27 +207,3 @@ class Preprocessor(BasePreprocessor):
 
         return df
 
-    # ─────────────────────────────────────────────────────────────────────────────
-    # OVERRIDE: We MUST intercept the base class _encode method to kill the lambda loop
-    # ─────────────────────────────────────────────────────────────────────────────
-    def _encode(self, df: pd.DataFrame, fit: bool):
-        cat_cols = df.select_dtypes(include=["object", "category"]).columns
-        for col in cat_cols:
-            if fit:
-                le = LabelEncoder()
-                df[col] = le.fit_transform(df[col].astype(str))
-                self.encoders[col] = le
-            else:
-                if col not in self.encoders:
-                    continue
-                le = self.encoders[col]
-                
-                # OPTIMIZED VECTORIZATION: Kills the .apply(lambda) entirely.
-                # Build a dictionary mapping known string classes to their integer transform
-                mapping = {val: idx for idx, val in enumerate(le.classes_)}
-                
-                # Map the strings directly. Anything not in the dictionary becomes NaN.
-                # Fill NaNs with -1 (unseen categories), and cast to integer.
-                df[col] = df[col].astype(str).map(mapping).fillna(-1).astype(int)
-                
-        return df

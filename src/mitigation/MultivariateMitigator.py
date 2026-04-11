@@ -1,16 +1,12 @@
 """
-MultivariateMitigator.py — CBDT density-ratio + concept-drift mitigation.
+MultivariateMitigator.py — Concept-drift mitigation on top of ZenMitigator2000.
 
 Enhances ZenMitigator2000 with:
   1. Within-month z-score and ratio drift-robust features (from CBDT drivers)
   2. Continuous concept-drift month weighting (LOO AUPRC per month)
 
-Usage:
-    from mitigation.MultivariateMitigator import MultivariateMitigator
-    mitigator = MultivariateMitigator()
-    combined_corrected, weights = mitigator.mitigate(
-        combined, drift_report, temporal_report, tms, mv_report
-    )
+Accepts train_df and test_df directly — no combined DataFrame needed.
+Returns (train_df, test_df, sample_weights) where sample_weights has len(train_df).
 """
 
 import sys
@@ -22,35 +18,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from sklearn.preprocessing import StandardScaler
 
 from mitigation.ZenMitigator2000 import ZenMitigator2000
 
 
 class MultivariateMitigator:
-    """
-    Enhances ZenMitigator2000 with CBDT density-ratio importance weighting.
-
-    Under the covariate-shift assumption, the optimal importance weight for a
-    training row x is:
-
-        w(x) = p_test(x) / p_train(x)
-
-    Using Bayes' theorem with balanced domain-classifier sampling:
-
-        w(x) ∝ P(domain=test | x) / P(domain=train | x)
-              = p_hat(x) / (1 - p_hat(x))
-
-    where p_hat(x) is the RF classifier's cross-validated probability that row
-    x comes from the test distribution. This captures JOINT distribution shift
-    that per-feature proximity reweighting (ZenMitigator) cannot see.
-
-    Additionally, months identified as having concept drift (P(Y|X) instability)
-    are heavily downweighted since reweighting alone cannot fix them.
-    """
-
-    _SPLIT_COL = "__is_test__"
 
     def __init__(
         self,
@@ -65,68 +38,138 @@ class MultivariateMitigator:
 
     def mitigate(
         self,
-        combined: pd.DataFrame,
+        train_df: pd.DataFrame,
+        test_df: pd.DataFrame,
         drift_report: dict,
         temporal_report: dict,
         train_month_similarity: dict = None,
         mv_report: dict = None,
     ):
         """
-        Returns (combined_corrected, sample_weights).
-        Delegates to ZenMitigator2000 for base weights, then applies
-        concept-drift month downweighting if P(Y|X) instability is detected.
-        test rows always get weight 1.0.
+        Returns (train_df, test_df, sample_weights).
+        train_df and test_df may have new drift-robust feature columns added.
+        sample_weights has length len(train_df).
         """
         # ── Step 1: ZenMitigator2000 base weights ─────────────────────────────
         zen = ZenMitigator2000()
-        combined_out, zen_weights = zen.mitigate(
-            combined, drift_report, temporal_report, train_month_similarity
+        zen_weights = zen.mitigate(
+            train_df, test_df, drift_report, temporal_report, train_month_similarity
         )
         self.mitigation_log = zen.mitigation_log.copy()
 
-        is_train = (combined_out[self._SPLIT_COL] == 0).values
+        # ── Step 2: CBDT density-ratio weights ───────────────────────────────
+        # w(x) = p(test|x) / p(train|x) — optimal covariate-shift correction
+        print("  [Multivariate] Computing CBDT density-ratio weights...")
+        cbdt_dr = self._cbdt_density_weights(train_df, test_df)
+        self.mitigation_log["__cbdt_density_ratio__"] = (
+            f"CBDT density-ratio weights: range [{cbdt_dr.min():.3f}, {cbdt_dr.max():.3f}]"
+        )
 
-        # ── Step 2: Add drift-robust features ────────────────────────────────
+        # ── Step 3: Add drift-robust features to train and test separately ────
         print("  [Multivariate] Creating drift-robust features...")
-        combined_out = self._add_drift_robust_features(combined_out, is_train, mv_report)
+        train_df, test_df = self._add_drift_robust_features(train_df, test_df, mv_report)
 
-        # ── Step 3: Continuous concept-drift weighting ────────────────────────
-        concept_mult = np.ones(int(is_train.sum()), dtype=float)
+        # ── Step 4: Continuous concept-drift weighting ────────────────────────
+        concept_mult = np.ones(len(train_df), dtype=float)
         if mv_report:
             concept     = mv_report.get("concept", {})
             month_auprc = concept.get("month_auprc", {})
             avg_auprc   = concept.get("avg_auprc")
 
-            if month_auprc and avg_auprc and avg_auprc > 0 and "Month" in combined_out.columns:
-                months_arr = combined_out.loc[is_train, "Month"].values
-                for i, m in enumerate(months_arr):
-                    score = month_auprc.get(m)
-                    if score is not None and not np.isnan(score):
-                        concept_mult[i] = float(np.clip(score / avg_auprc, 0.1, 2.0))
+            if month_auprc and avg_auprc and avg_auprc > 0 and "Month" in train_df.columns:
+                concept_mult = (
+                    train_df["Month"]
+                    .map(month_auprc)
+                    .div(avg_auprc)
+                    .clip(0.1, 2.0)
+                    .fillna(1.0)
+                    .values
+                )
                 self.mitigation_log["__concept_continuous_weight__"] = (
                     f"Continuous concept weights by AUPRC/avg "
                     f"(avg={avg_auprc:.4f}), "
                     f"range [{concept_mult.min():.3f}, {concept_mult.max():.3f}]"
                 )
 
-        # ── Step 4: Apply concept multiplier and normalise ────────────────────
-        combined_w  = zen_weights[is_train] * concept_mult
+        # ── Step 5: Combine all weights and normalise ─────────────────────────
+        combined_w  = zen_weights * cbdt_dr * concept_mult
         combined_w  = np.clip(combined_w, 0.05, 20.0)
         combined_w  = np.log1p(combined_w)
         combined_w /= combined_w.mean()
 
-        zen_weights[is_train]  = combined_w
-        zen_weights[~is_train] = 1.0
+        return train_df, test_df, combined_w
 
-        return combined_out, zen_weights
+    # ── CBDT density-ratio estimation ─────────────────────────────────────────
+
+    def _cbdt_density_weights(
+        self, train_df: pd.DataFrame, test_df: pd.DataFrame
+    ) -> np.ndarray:
+        """
+        Train a domain classifier to distinguish train vs test rows.
+        Returns importance weights w(x) = p(test|x) / p(train|x) for every
+        train row — the theoretically optimal covariate-shift correction.
+
+        Trains on a 50k subsample for speed, predicts on all train rows.
+        """
+        num_cols = [
+            c for c in train_df.columns
+            if pd.api.types.is_numeric_dtype(train_df[c])
+            and train_df[c].nunique() > 1
+        ]
+
+        if not num_cols:
+            return np.ones(len(train_df))
+
+        # Subsample for classifier training
+        MAX_CBDT  = 50_000
+        n_tr_sub  = min(MAX_CBDT // 2, len(train_df))
+        n_te_sub  = min(MAX_CBDT // 2, len(test_df))
+        rng       = np.random.default_rng(self.random_state)
+        tr_idx    = rng.choice(len(train_df), n_tr_sub, replace=False)
+        te_idx    = rng.choice(len(test_df),  n_te_sub,  replace=False)
+
+        train_medians = train_df[num_cols].median()
+        tr_sub = train_df.iloc[tr_idx][num_cols].fillna(train_medians).values.astype(np.float32)
+        te_sub = test_df.iloc[te_idx][num_cols].fillna(train_medians).values.astype(np.float32)
+
+        X_sub = np.vstack([tr_sub, te_sub])
+        y_sub = np.array([0] * n_tr_sub + [1] * n_te_sub)
+
+        scaler    = StandardScaler()
+        X_sub_sc  = scaler.fit_transform(X_sub)
+
+        clf = RandomForestClassifier(
+            n_estimators=100,
+            max_depth=5,
+            max_features="sqrt",
+            min_samples_leaf=10,
+            n_jobs=-1,
+            random_state=self.random_state,
+        )
+        clf.fit(X_sub_sc, y_sub)
+
+        # Predict on all train rows
+        X_train_all = train_df[num_cols].fillna(train_medians).values.astype(np.float32)
+        X_train_sc  = scaler.transform(X_train_all)
+        p_hat       = clf.predict_proba(X_train_sc)[:, 1]
+
+        # Density ratio: p(test|x) / p(train|x)
+        p_hat = np.clip(p_hat, 0.02, 0.98)
+        dr    = p_hat / (1.0 - p_hat)
+        dr    = np.clip(dr, 0.1, 10.0)
+        dr   /= dr.mean()
+        return dr
 
     # ── Drift-robust feature engineering ──────────────────────────────────────
 
     def _add_drift_robust_features(
-        self, combined: pd.DataFrame, is_train: np.ndarray, mv_report: dict
-    ) -> pd.DataFrame:
+        self,
+        train_df: pd.DataFrame,
+        test_df: pd.DataFrame,
+        mv_report: dict,
+    ):
         if not mv_report:
-            return combined
+            return train_df, test_df
 
         eps = 1e-6
 
@@ -137,98 +180,55 @@ class MultivariateMitigator:
         )
         driver_cols = [
             col for col, _ in top_drivers_raw[:8]
-            if col in combined.columns
-            and pd.api.types.is_numeric_dtype(combined[col])
+            if col in train_df.columns
+            and pd.api.types.is_numeric_dtype(train_df[col])
         ]
 
         impact = mv_report.get("impact", {})
         anchor_cols = [
             col for col, v in sorted(impact.items(), key=lambda x: x[1].get("psi", 1.0))
             if v.get("psi", 1.0) < 0.10
-            and col in combined.columns
-            and pd.api.types.is_numeric_dtype(combined[col])
+            and col in train_df.columns
+            and pd.api.types.is_numeric_dtype(train_df[col])
             and col not in driver_cols
         ][:3]
 
         if not driver_cols:
-            return combined
+            return train_df, test_df
 
-        train_df = combined[is_train]
-        new_feats: dict = {}
+        # ── Z-score features: stats from train, applied to both ───────────────
+        if "month_idx" in train_df.columns:
+            z_cols        = driver_cols[:5]
+            grouped       = train_df.groupby("month_idx")[z_cols]
+            all_means     = grouped.mean()
+            all_stds      = grouped.std().clip(lower=eps)
+            overall_means = train_df[z_cols].mean()
+            overall_stds  = train_df[z_cols].std().clip(lower=eps)
 
-        if "month_idx" in combined.columns:
-            for col in driver_cols[:5]:
-                overall_mean = float(train_df[col].mean())
-                overall_std  = max(float(train_df[col].std()), eps)
+            for df in [train_df, test_df]:
+                for col in z_cols:
+                    row_means = df["month_idx"].map(all_means[col]).fillna(overall_means[col])
+                    row_stds  = df["month_idx"].map(all_stds[col]).fillna(overall_stds[col])
+                    z = ((df[col] - row_means) / row_stds).fillna(0.0).clip(-5.0, 5.0)
+                    df[f"fe_mv_z_{col[:25]}"] = z.astype(np.float32)
 
-                month_means = train_df.groupby("month_idx")[col].mean()
-                month_stds  = train_df.groupby("month_idx")[col].std().clip(lower=eps)
-
-                row_means = combined["month_idx"].map(month_means).fillna(overall_mean)
-                row_stds  = combined["month_idx"].map(month_stds).fillna(overall_std)
-
-                z = ((combined[col] - row_means) / row_stds).fillna(0.0).clip(-5.0, 5.0)
-                new_feats[f"fe_mv_z_{col[:25]}"] = z.astype(np.float32)
-
+        # ── Ratio features: anchor median from train, applied to both ─────────
+        n_feats = 0
         for driver in driver_cols[:4]:
             for anchor in anchor_cols[:2]:
                 anchor_median = float(train_df[anchor].median())
-                denom = combined[anchor].fillna(anchor_median).clip(lower=eps)
-                ratio = (combined[driver].fillna(0.0) / denom).clip(-50.0, 50.0)
-                key   = f"fe_mv_r_{driver[:18]}_{anchor[:12]}"
-                new_feats[key] = ratio.astype(np.float32)
+                key = f"fe_mv_r_{driver[:18]}_{anchor[:12]}"
+                for df in [train_df, test_df]:
+                    denom = df[anchor].fillna(anchor_median).clip(lower=eps)
+                    df[key] = (df[driver].fillna(0.0) / denom).clip(-50.0, 50.0).astype(np.float32)
+                n_feats += 1
 
-        for name, vals in new_feats.items():
-            combined[name] = vals
-
-        if new_feats:
+        z_count = min(len(driver_cols), 5)
+        if z_count or n_feats:
             self.mitigation_log["__mv_drift_robust_features__"] = (
-                f"Added {len(new_feats)} drift-robust features "
-                f"({min(len(driver_cols), 5)} z-scores, "
-                f"{min(len(driver_cols), 4) * min(len(anchor_cols), 2)} ratios) "
+                f"Added {z_count + n_feats} drift-robust features "
+                f"({z_count} z-scores, {n_feats} ratios) "
                 f"for CBDT drivers: {driver_cols[:5]}"
             )
 
-        return combined
-
-    # ── CBDT density-ratio estimation ─────────────────────────────────────────
-
-    def _cbdt_density_weights(
-        self, combined: pd.DataFrame, is_train: np.ndarray
-    ) -> np.ndarray:
-        num_cols = [
-            c for c in combined.columns
-            if pd.api.types.is_numeric_dtype(combined[c])
-            and c not in [self._SPLIT_COL, "month_idx"]
-            and combined[c].nunique() > 1
-        ]
-
-        if not num_cols:
-            return np.ones(int(is_train.sum()))
-
-        train_medians = combined.loc[is_train, num_cols].median()
-        X_raw = combined[num_cols].fillna(train_medians).values.astype(float)
-
-        scaler   = StandardScaler()
-        X_scaled = np.empty_like(X_raw)
-        X_scaled[is_train]  = scaler.fit_transform(X_raw[is_train])
-        X_scaled[~is_train] = scaler.transform(X_raw[~is_train])
-
-        y = combined[self._SPLIT_COL].values.astype(int)
-
-        clf = RandomForestClassifier(
-            n_estimators     = self.n_estimators,
-            max_depth        = self.max_depth,
-            max_features     = "sqrt",
-            min_samples_leaf = 10,
-            n_jobs           = -1,
-            random_state     = self.random_state,
-        )
-        cv        = StratifiedKFold(n_splits=3, shuffle=True, random_state=self.random_state)
-        probs_all = cross_val_predict(clf, X_scaled, y, cv=cv, method="predict_proba")[:, 1]
-
-        p_hat  = np.clip(probs_all[is_train], 0.02, 0.98)
-        dr     = p_hat / (1.0 - p_hat)
-        dr     = np.clip(dr, 0.1, 10.0)
-        dr    /= dr.mean()
-        return dr
+        return train_df, test_df

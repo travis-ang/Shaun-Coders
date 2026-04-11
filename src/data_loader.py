@@ -17,8 +17,10 @@ class DataLoader:
         self.combined   = None
 
     def load(self):
-        self.train_df = pd.read_csv(self.train_path)
-        self.test_df  = pd.read_csv(self.test_path)
+        self.train_df = pd.read_csv(self.train_path, engine='pyarrow')
+        self.test_df  = pd.read_csv(self.test_path,  engine='pyarrow')
+        self._downcast(self.train_df)
+        self._downcast(self.test_df)
         self._validate()
         self._normalise_categoricals()
         self._drop_constant_columns()
@@ -29,25 +31,16 @@ class DataLoader:
 
         return self.train_df, self.test_df
 
-    def combine(self):
-        train = self.train_df.copy()
-        test  = self.test_df.copy()
-
-        train[self._SPLIT_COL] = 0
-        test[self._SPLIT_COL]  = 1
-
-        self.combined = (
-            pd.concat([train, test], ignore_index=True)
-            .sort_values("month_idx")
-            .reset_index(drop=True)
-        )
-        print(f"   Combined : {self.combined.shape}")
-        return self.combined
-
-    def split(self, combined: pd.DataFrame):
-        train = combined[combined[self._SPLIT_COL] == 0].drop(columns=[self._SPLIT_COL]).reset_index(drop=True)
-        test  = combined[combined[self._SPLIT_COL] == 1].drop(columns=[self._SPLIT_COL]).reset_index(drop=True)
-        return train, test
+    def detection_sample(self, n: int = 200_000) -> pd.DataFrame:
+        """Build a small combined sample for drift detection only — no full combine needed."""
+        n_train = min(int(n * 0.75), len(self.train_df))
+        n_test  = min(n - n_train,   len(self.test_df))
+        sample = pd.concat([
+            self.train_df.sample(n=n_train, random_state=42).assign(**{self._SPLIT_COL: np.int8(0)}),
+            self.test_df.sample(n=n_test,   random_state=42).assign(**{self._SPLIT_COL: np.int8(1)}),
+        ], ignore_index=True).sort_values("month_idx").reset_index(drop=True)
+        print(f"   Detection sample : {sample.shape}")
+        return sample
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -80,6 +73,12 @@ class DataLoader:
             print(f"   Dropping constant columns: {constant_cols}")
             self.train_df.drop(columns=constant_cols, inplace=True)
             self.test_df.drop(columns=[c for c in constant_cols if c in self.test_df.columns], inplace=True)
+
+    def _downcast(self, df: pd.DataFrame) -> None:
+        """Cast float64 columns to float32 in-place — halves memory footprint."""
+        float_cols = df.select_dtypes("float64").columns
+        if len(float_cols):
+            df[float_cols] = df[float_cols].astype(np.float32)
 
     def _validate(self):
         assert self.TARGET in self.train_df.columns, f"Missing '{self.TARGET}' in train"

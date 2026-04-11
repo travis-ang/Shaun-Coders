@@ -13,12 +13,11 @@ class Trainer:
         "verbosity":       -1,
         "objective":       "binary",
         "is_unbalance":    True,
-        "random_state":    42,
         "importance_type": "gain",
     }
 
-    def __init__(self):
-        self.model       = LGBMClassifier(**self.FIXED_PARAMS)
+    def __init__(self, seed: int = 42):
+        self.model       = LGBMClassifier(**self.FIXED_PARAMS, random_state=seed)
         self.auprc_train = None
         self.auprc_test  = None
 

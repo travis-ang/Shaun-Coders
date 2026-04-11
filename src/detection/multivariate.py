@@ -123,12 +123,27 @@ class MultivariateDriftDetector(DriftDetectorV1):
         train_only  = combined[combined["__is_test__"] == 0]
         if len(train_months) >= 2:
             print("  [MV 2/6] Temporal multivariate (first-month reference)...")
-            first_month = train_months[0]
-            ref_df      = train_only[train_only["month_idx"] == first_month]
+            first_month  = train_months[0]
+            ref_df       = train_only[train_only["month_idx"] == first_month]
+
+            # Pre-process reference once — reused for every subsequent month
+            num_cols_mv  = [c for c in cols if pd.api.types.is_numeric_dtype(ref_df[c])]
+            ref_medians  = ref_df[num_cols_mv].median()
+            ref_clean    = ref_df[num_cols_mv].fillna(ref_medians)
+            scaler_ref   = StandardScaler().fit(ref_clean.values)
+            X_ref_scaled = scaler_ref.transform(ref_clean.values)
+
             for m in train_months[1:]:
                 label    = self._idx_to_label.get(m, str(m))
                 month_df = train_only[train_only["month_idx"] == m]
-                temporal_mv[label] = self._compare_multivariate(ref_df, month_df, cols)
+                cur_cols = [c for c in num_cols_mv if c in month_df.columns]
+                cur_clean = month_df[cur_cols].fillna(ref_medians[cur_cols])
+                X_cur_scaled = scaler_ref.transform(
+                    cur_clean.reindex(columns=num_cols_mv, fill_value=0).values
+                )
+                temporal_mv[label] = self._compare_mv_scaled(
+                    X_ref_scaled, X_cur_scaled, num_cols_mv
+                )
 
         print("  [MV 3/6] Per-feature statistical tests (type-aware)...")
         feature_tests = self._compute_feature_mv_tests(combined, cols)
@@ -190,6 +205,24 @@ class MultivariateDriftDetector(DriftDetectorV1):
             "drift_vote_count": sum(votes),
         }
 
+    def _compare_mv_scaled(self, X_ref, X_cur, feature_names):
+        """
+        Run the four MV tests on already-scaled arrays.
+        Used by the temporal loop to avoid re-fitting StandardScaler on the
+        same reference month on every iteration.
+        """
+        cbdt  = self._cbdt(X_ref, X_cur, feature_names)
+        mmd   = self._mmd_rbf(X_ref, X_cur)
+        pca   = self._pca_drift(X_ref, X_cur)
+        cov   = self._covariance_drift(X_ref, X_cur)
+        votes = [cbdt["drift"], mmd["drift"], pca["drift"], cov["drift"]]
+        return {
+            "n_ref": len(X_ref), "n_cur": len(X_cur), "n_features": len(feature_names),
+            "cbdt": cbdt, "mmd": mmd, "pca": pca, "covariance": cov,
+            "overall_drift": sum(votes) >= 2,
+            "drift_vote_count": sum(votes),
+        }
+
     def _cbdt(self, X_ref, X_cur, feature_names):
         """Classifier-Based Drift Test using Random Forest."""
         n   = min(self.mmd_subsample, len(X_ref), len(X_cur))
@@ -201,7 +234,7 @@ class MultivariateDriftDetector(DriftDetectorV1):
 
         clf = RandomForestClassifier(
             n_estimators=self.cbdt_n_estimators, max_depth=6,
-            min_samples_leaf=10, random_state=self.random_state, n_jobs=-1,
+            min_samples_leaf=10, random_state=self.random_state, n_jobs=1,
         )
         try:
             cv     = StratifiedKFold(n_splits=3, shuffle=True, random_state=self.random_state)
@@ -656,9 +689,9 @@ class MultivariateDriftDetector(DriftDetectorV1):
         month_arr = train_df["month_idx"].values
 
         # Train once on the first month, evaluate on every subsequent month
-        first_month  = train_months[0]
-        first_mask   = month_arr == first_month
-        X_tr, y_tr   = X_arr[first_mask], y_arr[first_mask]
+        first_month = train_months[0]
+        first_mask  = month_arr == first_month
+        X_tr, y_tr  = X_arr[first_mask], y_arr[first_mask]
 
         month_auprc = {}
         for held_out in train_months[1:]:
