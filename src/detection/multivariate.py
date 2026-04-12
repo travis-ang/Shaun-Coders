@@ -635,7 +635,7 @@ class MultivariateDriftDetector(DriftDetectorV1):
 
         model = LGBMClassifier(
             verbosity=-1, objective="binary", is_unbalance=True,
-            random_state=self.random_state, importance_type="gain", n_estimators=100,
+            random_state=self.random_state, importance_type="gain",
         )
         model.fit(X.values, y)
 
@@ -704,7 +704,7 @@ class MultivariateDriftDetector(DriftDetectorV1):
             try:
                 # Force n_jobs=1 internally to prevent thread contention with joblib
                 m = LGBMClassifier(verbosity=-1, objective="binary", is_unbalance=True,
-                                   random_state=self.random_state, n_estimators=100, n_jobs=1)
+                                   random_state=self.random_state, importance_type="gain")
                 m.fit(X_tr, y_tr)
                 auprc = float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
             except Exception:

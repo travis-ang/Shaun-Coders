@@ -137,7 +137,7 @@ class DriftDetectorV1:
                 # Force LightGBM to use 1 thread internally so joblib can safely utilize all cores externally
                 m = LGBMClassifier(
                     verbosity=-1, objective="binary", is_unbalance=True,
-                    random_state=42, n_estimators=100, n_jobs=1
+                    random_state=42, importance_type="gain",
                 )
                 m.fit(X_tr, y_tr)
                 return float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
