@@ -663,6 +663,8 @@ class MultivariateDriftDetector(DriftDetectorV1):
         if "ChurnStatus" not in combined.columns:
             return {"error": "ChurnStatus not available"}
 
+        from joblib import Parallel, delayed  # <-- ADD IMPORT
+
         train_df     = combined[combined["__is_test__"] == 0].copy()
         train_months = sorted(train_df["month_idx"].unique())
         if len(train_months) < 2:
@@ -693,21 +695,29 @@ class MultivariateDriftDetector(DriftDetectorV1):
         first_mask  = month_arr == first_month
         X_tr, y_tr  = X_arr[first_mask], y_arr[first_mask]
 
-        month_auprc = {}
-        for held_out in train_months[1:]:
+        # REPLACED: Sequential for-loop with parallel execution
+        def _evaluate_month(held_out):
             mask       = month_arr == held_out
             X_ev, y_ev = X_arr[mask], y_arr[mask]
             if len(X_ev) == 0 or len(np.unique(y_ev)) < 2:
-                continue
+                return held_out, float("nan")
             try:
+                # Force n_jobs=1 internally to prevent thread contention with joblib
                 m = LGBMClassifier(verbosity=-1, objective="binary", is_unbalance=True,
-                                   random_state=self.random_state, n_estimators=100)
+                                   random_state=self.random_state, n_estimators=100, n_jobs=1)
                 m.fit(X_tr, y_tr)
                 auprc = float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
             except Exception:
                 auprc = float("nan")
+            return held_out, round(auprc, 4)
+
+        # Execute on all physical cores simultaneously
+        results = Parallel(n_jobs=-1)(delayed(_evaluate_month)(m) for m in train_months[1:])
+        
+        month_auprc = {}
+        for held_out, auprc in results:
             label = self._idx_to_label.get(held_out, str(held_out))
-            month_auprc[label] = round(auprc, 4)
+            month_auprc[label] = auprc
 
         valid = [v for v in month_auprc.values() if not np.isnan(v)]
         if not valid:

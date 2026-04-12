@@ -120,10 +120,10 @@ class BasePreprocessor:
             ]
         binary_cols = [c for c in self.eng_params.get("binary_cols", []) if c in cols]
         if binary_cols:
-            svc_matrix = df[binary_cols].apply(
-                lambda s: (s.str.strip() == "yes").astype(np.int8)
-            )
-            df["fe_service_count"] = svc_matrix.sum(axis=1).astype(np.int16)
+                counts = np.zeros(len(df), dtype = np.int16)
+                for c in binary_cols:
+                    counts += (df[c].str.strip() == "yes").astype(np.int16)
+                df["fe_service_count"] = counts
 
         if "month_idx" in cols:
             df["fe_month_sin"] = np.sin(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
@@ -179,7 +179,8 @@ class Preprocessor(BasePreprocessor):
         if "InternetType" in df.columns: fill_dict["InternetType"] = "No Internet"
         if "ConnectivityType" in df.columns: fill_dict["ConnectivityType"] = "No Connection"
         if fill_dict:
-            df.fillna(fill_dict, inplace=True)
+            for col, val in fill_dict.items():
+                df[col] = df[col].fillna(val)
 
         # 2. Batch new features into a dictionary to prevent Pandas DataFrame fragmentation
         new_features = {}

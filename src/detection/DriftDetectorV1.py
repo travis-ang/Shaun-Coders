@@ -98,25 +98,13 @@ class DriftDetectorV1:
         return self.drift_report, self.temporal_report, self.train_month_similarity
 
     def _compute_loo_auprc(self, combined: pd.DataFrame, train_months: list, cols: list) -> float:
-        """
-        Leave-one-month-out AUPRC on the globally factorized feature set.
-
-        For each training month M:
-          - Train a LightGBM binary classifier on all other training months
-          - Evaluate on month M
-          - AUPRC is average_precision_score(y_true, y_prob)
-        The mean across months is self.auprc.
-
-        This gives a model-quality estimate BEFORE any drift mitigation is applied,
-        reflecting what the univariate detector alone can tell us about P(Y|X) stability.
-        Requires ChurnStatus in the combined DataFrame; returns None if absent.
-        """
         if "ChurnStatus" not in combined.columns or len(train_months) < 3:
             return None
 
         try:
             from lightgbm import LGBMClassifier
             from sklearn.metrics import average_precision_score
+            from joblib import Parallel, delayed
         except ImportError:
             return None
 
@@ -127,7 +115,6 @@ class DriftDetectorV1:
 
         train_df = combined[combined["__is_test__"] == 0].copy()
 
-        # Impute numeric columns with training median
         for c in feature_cols:
             if pd.api.types.is_numeric_dtype(train_df[c]):
                 med = train_df[c].median()
@@ -139,23 +126,26 @@ class DriftDetectorV1:
         y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
         month_arr = train_df["month_idx"].values
 
-        auprcs = []
-        for held_out in train_months:
+        # REPLACED: Sequential for-loop with joblib multiprocessing
+        def _train_and_eval(held_out):
             mask       = month_arr == held_out
             X_tr, y_tr = X_arr[~mask], y_arr[~mask]
             X_ev, y_ev = X_arr[mask],  y_arr[mask]
             if len(X_ev) == 0 or len(np.unique(y_ev)) < 2:
-                continue
+                return None
             try:
+                # Force LightGBM to use 1 thread internally so joblib can safely utilize all cores externally
                 m = LGBMClassifier(
                     verbosity=-1, objective="binary", is_unbalance=True,
-                    random_state=42, n_estimators=100,
+                    random_state=42, n_estimators=100, n_jobs=1
                 )
                 m.fit(X_tr, y_tr)
-                auprc = float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
-                auprcs.append(auprc)
+                return float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
             except Exception:
-                continue
+                return None
+
+        auprcs = Parallel(n_jobs=-1)(delayed(_train_and_eval)(m) for m in train_months)
+        auprcs = [a for a in auprcs if a is not None]
 
         return round(float(np.mean(auprcs)), 4) if auprcs else None
 
