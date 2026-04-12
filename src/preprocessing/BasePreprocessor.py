@@ -169,15 +169,29 @@ class Preprocessor(BasePreprocessor):
         return super().fit_transform(train_eng, test_eng)
 
     def _add_features(self, df: pd.DataFrame, fit: bool = False) -> pd.DataFrame:
+        cols_lower = {c.lower(): c for c in df.columns}
+
+        def find(*keywords):
+            for kw in keywords:
+                for c_lower, c_orig in cols_lower.items():
+                    if kw.lower() in c_lower:
+                        return c_orig
+            return None
+
         # Drop columns in-place specifically to avoid copying the whole frame.
-        if "VoiceService" in df.columns:
-            df.drop(columns=["VoiceService"], inplace=True)
+        voice_col = find("voiceservice", "voice_service")
+        if voice_col:
+            df.drop(columns=[voice_col], inplace=True)
+            cols_lower.pop(voice_col.lower(), None)
 
         # 1. Vectorized FillNA
         fill_dict = {}
-        if "Offer" in df.columns: fill_dict["Offer"] = "No Offer"
-        if "InternetType" in df.columns: fill_dict["InternetType"] = "No Internet"
-        if "ConnectivityType" in df.columns: fill_dict["ConnectivityType"] = "No Connection"
+        offer_col       = find("offer")
+        internet_col    = find("internettype", "internet_type")
+        connectivity_col = find("connectivitytype", "connectivity_type")
+        if offer_col:        fill_dict[offer_col]        = "No Offer"
+        if internet_col:     fill_dict[internet_col]     = "No Internet"
+        if connectivity_col: fill_dict[connectivity_col] = "No Connection"
         if fill_dict:
             for col, val in fill_dict.items():
                 df[col] = df[col].fillna(val)
@@ -185,22 +199,26 @@ class Preprocessor(BasePreprocessor):
         # 2. Batch new features into a dictionary to prevent Pandas DataFrame fragmentation
         new_features = {}
 
-        if "TenureinMonths" in df.columns:
-            tenure_vals = df["TenureinMonths"].values
-            bins = np.array([3, 12, 24]) 
+        tenure_col = find("tenureinmonths", "tenure_in_months", "tenure")
+        if tenure_col and pd.api.types.is_numeric_dtype(df[tenure_col]):
+            tenure_vals = df[tenure_col].values
+            bins = np.array([3, 12, 24])
             labels = np.array(["0-3 Months", "4-12 Months", "13-24 Months", "24+ Months"])
             indices = np.searchsorted(bins, tenure_vals, side='left')
             new_features["TenureGroup"] = labels[indices]
 
-        if "ReferredaFriend" in df.columns and "NumberofReferrals" in df.columns:
-            referred = (df["ReferredaFriend"].values == "yes").astype(np.float32)
-            new_features["fe_referral_interaction"] = referred * df["NumberofReferrals"].values
+        referred_col  = find("referredafriend", "referred_a_friend", "referredfriend")
+        referrals_col = find("numberofreferrals", "number_of_referrals", "numofreferrals")
+        if referred_col and referrals_col:
+            referred = (df[referred_col].astype(str).str.strip().str.lower() == "yes").astype(np.float32)
+            new_features["fe_referral_interaction"] = referred * df[referrals_col].values
 
-        if "LocationCity" in df.columns:
+        city_col = find("locationcity", "location_city", "city")
+        if city_col:
             if fit:
-                self.eng_params["city_freq"] = df["LocationCity"].value_counts().to_dict()
+                self.eng_params["city_freq"] = df[city_col].value_counts().to_dict()
             freq_map = self.eng_params.get("city_freq", {})
-            new_features["LocationCityFreq"] = df["LocationCity"].map(freq_map).fillna(0).astype(np.float32)
+            new_features["LocationCityFreq"] = df[city_col].map(freq_map).fillna(0).astype(np.float32)
 
         # Concat all new features in a single memory operation
         if new_features:
