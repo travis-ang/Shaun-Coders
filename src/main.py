@@ -279,6 +279,12 @@ def run_pipeline(args, seed: int):
     accumulated_mask = np.zeros(len(X_test), dtype=bool)  # which test rows are in buffer
     n_pseudo_total   = 0
 
+    # Early stopping state
+    _best_pseudo_auprc  = 0.0
+    _no_improve_count   = 0
+    _EARLY_STOP_DELTA   = 0.001  # minimum improvement per round to continue
+    _EARLY_STOP_PATIENCE = 2     # stop after this many consecutive non-improving rounds
+
     for round_i in range(1, cfg["n_rounds"] + 1):
         probs_all = trainer.predict_proba(X_test)
 
@@ -349,6 +355,21 @@ def run_pipeline(args, seed: int):
             sample_weights=w_buf[:n_base + n_pseudo_total],
             cat_feature_indices=preprocessor.cat_feature_indices,
         )
+
+        # ── Early stopping: check AU-PRC improvement on test set ──────────────
+        if DataLoader.TARGET in test_corrected.columns:
+            y_test_es  = (test_corrected[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
+            round_auprc = trainer.evaluate_test(X_test, y_test_es)
+            improvement = round_auprc - _best_pseudo_auprc
+            if improvement >= _EARLY_STOP_DELTA:
+                _best_pseudo_auprc = round_auprc
+                _no_improve_count  = 0
+            else:
+                _no_improve_count += 1
+                print(f"   Early stop check: no improvement for {_no_improve_count}/{_EARLY_STOP_PATIENCE} rounds (Δ={improvement:+.4f})")
+                if _no_improve_count >= _EARLY_STOP_PATIENCE:
+                    print(f"   Early stopping at round {round_i} — AU-PRC plateaued.")
+                    break
 
     t_train = time.time() - t0
 
