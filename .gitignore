@@ -1,7 +1,6 @@
 __pycache__/
 *.pyc
-*.csv
-*.joblib
+*.DS_Store
 public_data/
 venv
 naisc-venv

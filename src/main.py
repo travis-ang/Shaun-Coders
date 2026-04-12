@@ -3,25 +3,15 @@ main.py — NAISC Singtel 2026: Adaptive Drift Intelligence Challenge
 
 Pipeline:
   1. Load train + test
-  2. Combine into one dataframe
-  3. Detect drift  (V2: univariate + multivariate — KS / Chi-Square / CBDT / MMD / PCA)
-  4. Mitigate drift (MultivariateMitigator: CBDT density-ratio + proximity + temporal reweighting)
-  5. Split back into train and test
-  6. Preprocess (fit on train, transform both)
-  7. Train LightGBM with drift-corrected sample weights
-  8. Iterative pseudo-labeling (configurable strategy)
-  9. Evaluate + save outputs
-
-Pseudo-labeling strategies (--strategy):
-  baseline     — HIGH=0.70, LOW=0.30, flat weight 1.0, 7 rounds
-  asymmetric   — lower churn threshold (minority class gets more pseudo labels)
-  conf_weight  — pseudo sample weight = predicted probability
-  curriculum   — thresholds tighten → loosen across rounds
-  more_rounds  — 10 rounds, same thresholds as baseline
+  2. Detect drift   (univariate + multivariate — KS / Chi-Square / CBDT / MMD / PCA)
+  3. Mitigate drift (CBDT density-ratio + proximity + temporal reweighting)
+  4. Preprocess     (fit on train, transform both)
+  5. Train LightGBM with drift-corrected sample weights
+  6. Iterative pseudo-labeling with early stopping (HIGH=0.70, LOW=0.30, weight=5.0, 20 rounds)
+  7. Evaluate + save outputs
 
 Usage:
     python ./src/main.py --train_data_filepath <path> --test_data_filepath <path>
-    python ./src/main.py --train_data_filepath <path> --test_data_filepath <path> --strategy asymmetric
 """
 
 import argparse
@@ -30,72 +20,22 @@ import warnings
 
 import numpy as np
 
-from data_loader                        import DataLoader
-from detection.DriftDetectorV2          import DriftDetectorV2
-from mitigation.MultivariateMitigatorV2  import MultivariateMitigatorV2
-from preprocessing.BasePreprocessor     import Preprocessor
-from trainer                            import Trainer
-from reporting.multivariateReporter     import MultivariateReporter
+from data_loader        import DataLoader
+from detector           import DriftDetector
+from mitigator          import DriftMitigator
+from preprocessor       import Preprocessor
+from trainer            import Trainer
+from hackathonReporter  import HackathonReporter
 
 warnings.filterwarnings("ignore")
 
-# ── Pseudo-labeling strategy definitions ──────────────────────────────────────
+# ── Pseudo-labeling config ────────────────────────────────────────────────────
 
-STRATEGIES = {
-    "no_pseudo": {
-        "description": "No pseudo-labeling — base model only",
-        "high_conf":   0.70,
-        "low_conf":    0.30,
-        "pseudo_w":    1.0,
-        "n_rounds":    0,
-        "mode":        "standard",
-    },
-    "baseline": {
-        "description": "HIGH=0.70, LOW=0.30, flat weight 5.0, 20 rounds",
-        "high_conf":   0.70,
-        "low_conf":    0.30,
-        "pseudo_w":    5.0,
-        "n_rounds":    20,
-        "mode":        "standard",
-    },
-    "asymmetric": {
-        "description": "Lower churn threshold (minority class gets more pseudo labels)",
-        "churn_conf":    0.60,
-        "no_churn_conf": 0.15,
-        "pseudo_w":      1.0,
-        "n_rounds":      7,
-        "mode":          "asymmetric",
-    },
-    "conf_weight": {
-        "description": "Pseudo sample weight = predicted probability (not flat 1.0)",
-        "high_conf":   0.70,
-        "low_conf":    0.30,
-        "n_rounds":    4,
-        "mode":        "conf_weight",
-    },
-    "curriculum": {
-        "description": "Start strict (0.85/0.15), relax each round to (0.70/0.30)",
-        "round_thresholds": [
-            (0.85, 0.15),
-            (0.78, 0.22),
-            (0.70, 0.30),
-            (0.70, 0.30),
-            (0.70, 0.30),
-            (0.70, 0.30),
-            (0.70, 0.30),
-        ],
-        "pseudo_w":    1.0,
-        "n_rounds":    7,
-        "mode":        "curriculum",
-    },
-    "more_rounds": {
-        "description": "10 rounds, same thresholds as baseline",
-        "high_conf":   0.70,
-        "low_conf":    0.30,
-        "pseudo_w":    1.0,
-        "n_rounds":    10,
-        "mode":        "standard",
-    },
+PSEUDO_CFG = {
+    "high_conf": 0.70,
+    "low_conf":  0.30,
+    "pseudo_w":  5.0,
+    "n_rounds":  20,
 }
 
 
@@ -103,12 +43,6 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train_data_filepath", required=True)
     parser.add_argument("--test_data_filepath",  required=True)
-    parser.add_argument(
-        "--strategy",
-        choices=list(STRATEGIES.keys()),
-        default="baseline",
-        help="Pseudo-labeling strategy (default: baseline)",
-    )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     return parser.parse_args()
 
@@ -118,43 +52,20 @@ MAX_PSEUDO = 500_000
 
 def pseudo_label_round(trainer, X_test, cfg, round_i, exclude_mask=None, max_new=None):
     """
-    Run one pseudo-labeling round.
-    Returns (pseudo_mask, pseudo_labels, pseudo_w, n) or None.
+    Run one pseudo-labeling round. Returns (pseudo_mask, pseudo_labels, pseudo_w, n) or None.
 
     exclude_mask — boolean array over X_test; already-accumulated rows are skipped.
     max_new      — cap on how many new rows can be added (remaining buffer space).
     """
-    probs = trainer.predict_proba(X_test)
-    mode  = cfg["mode"]
-
-    if mode == "asymmetric":
-        churn_mask    = probs > cfg["churn_conf"]
-        no_churn_mask = probs < cfg["no_churn_conf"]
-        pseudo_mask   = churn_mask | no_churn_mask
-        pseudo_labels = churn_mask[pseudo_mask].astype(int)
-        pseudo_w      = np.full(pseudo_mask.sum(), cfg["pseudo_w"])
-
-    elif mode == "conf_weight":
-        pseudo_mask   = (probs > cfg["high_conf"]) | (probs < cfg["low_conf"])
-        pseudo_labels = (probs[pseudo_mask] > cfg["high_conf"]).astype(int)
-        pseudo_w      = np.abs(probs[pseudo_mask] - 0.5) * 2.0
-
-    elif mode == "curriculum":
-        high_conf, low_conf = cfg["round_thresholds"][round_i - 1]
-        pseudo_mask   = (probs > high_conf) | (probs < low_conf)
-        pseudo_labels = (probs[pseudo_mask] > high_conf).astype(int)
-        pseudo_w      = np.full(pseudo_mask.sum(), cfg["pseudo_w"])
-
-    else:  # standard
-        pseudo_mask   = (probs > cfg["high_conf"]) | (probs < cfg["low_conf"])
-        pseudo_labels = (probs[pseudo_mask] > cfg["high_conf"]).astype(int)
-        pseudo_w      = np.full(pseudo_mask.sum(), cfg["pseudo_w"])
+    probs         = trainer.predict_proba(X_test)
+    pseudo_mask   = (probs > cfg["high_conf"]) | (probs < cfg["low_conf"])
+    pseudo_labels = (probs[pseudo_mask] > cfg["high_conf"]).astype(int)
+    pseudo_w      = np.full(pseudo_mask.sum(), cfg["pseudo_w"])
 
     # Exclude rows already accumulated from previous rounds
     if exclude_mask is not None:
-        kept        = pseudo_mask & ~exclude_mask
-        kept_pos    = np.where(pseudo_mask)[0]           # positions in pseudo_labels/w
-        new_pos     = np.where(kept[pseudo_mask])[0]     # which of those are new
+        kept          = pseudo_mask & ~exclude_mask
+        new_pos       = np.where(kept[pseudo_mask])[0]
         pseudo_mask   = kept
         pseudo_labels = pseudo_labels[new_pos]
         pseudo_w      = pseudo_w[new_pos]
@@ -163,30 +74,28 @@ def pseudo_label_round(trainer, X_test, cfg, round_i, exclude_mask=None, max_new
 
     # Cap to remaining buffer space
     if max_new is not None and n > max_new:
-        rng     = np.random.default_rng(42 + round_i)
-        keep    = rng.choice(n, max_new, replace=False)
-        indices = np.where(pseudo_mask)[0][keep]
-        pseudo_mask = np.zeros(len(pseudo_mask), dtype=bool)
+        rng           = np.random.default_rng(42 + round_i)
+        keep          = rng.choice(n, max_new, replace=False)
+        indices       = np.where(pseudo_mask)[0][keep]
+        pseudo_mask   = np.zeros(len(pseudo_mask), dtype=bool)
         pseudo_mask[indices] = True
         pseudo_labels = pseudo_labels[keep]
         pseudo_w      = pseudo_w[keep]
-        n = max_new
+        n             = max_new
 
     print(f"🔁 Round {round_i}: +{n} new pseudo rows "
           f"({int(pseudo_labels.sum())} churn, {int((pseudo_labels == 0).sum())} no-churn)")
 
-    if n == 0:
-        return None
-
-    return pseudo_mask, pseudo_labels, pseudo_w, n
+    return (pseudo_mask, pseudo_labels, pseudo_w, n) if n > 0 else None
 
 
 def run_pipeline(args, seed: int):
     """Run full pipeline with a given seed. Returns (test_ids, test_probs, auprc_train, auprc_test)."""
-    cfg      = STRATEGIES[args.strategy]
-    reporter = MultivariateReporter()
+    cfg      = PSEUDO_CFG
+    reporter = HackathonReporter()
 
-    print(f"\n🧪 Strategy: {args.strategy} — {cfg['description']} [seed={seed}]")
+    print(f"\n🧪 Pseudo-labeling: HIGH={cfg['high_conf']}, LOW={cfg['low_conf']}, "
+          f"weight={cfg['pseudo_w']}, rounds={cfg['n_rounds']}  [seed={seed}]")
 
     # ── 1. Load ────────────────────────────────────────────────────────────────
     print("\n📂 Loading data...")
@@ -200,7 +109,7 @@ def run_pipeline(args, seed: int):
     print("\n🔍 Detecting drift (V2: univariate + multivariate)...")
     t0 = time.time()
     combined_detect = loader.detection_sample(n=200_000)
-    detector = DriftDetectorV2(alpha=0.05)
+    detector = DriftDetector(alpha=0.05)
     drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(
         combined_detect, ignore_cols=DataLoader.DROP_COLS
     )
@@ -209,13 +118,10 @@ def run_pipeline(args, seed: int):
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
-    reporter.print_drift_summary(drift_report, temporal_report, train_month_similarity)
-    reporter.print_multivariate_summary(mv_report)
-
     # ── 4. Mitigate ────────────────────────────────────────────────────────────
     print("\n🛠️  Mitigating drift (MultivariateMitigator)...")
     t0        = time.time()
-    mitigator = MultivariateMitigatorV2()
+    mitigator = DriftMitigator()
     train_corrected, test_corrected, train_weights = mitigator.mitigate(
         loader.train_df,
         loader.test_df,
@@ -226,14 +132,11 @@ def run_pipeline(args, seed: int):
     )
     t_mitigate = time.time() - t0
 
-    reporter.print_mitigation_summary(mitigator.mitigation_log)
-    reporter.print_runtime(t_drift, t_mitigate)
-
     print(f"   Train corrected : {train_corrected.shape}")
     print(f"   Test corrected  : {test_corrected.shape}")
 
     # ── 6. Preprocess ──────────────────────────────────────────────────────────
-    print("⚙️  Preprocessing...")
+    print("\n⚙️  Preprocessing...")
     t0               = time.time()
     preprocessor     = Preprocessor()
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
@@ -267,7 +170,7 @@ def run_pipeline(args, seed: int):
     # ── 8. Pseudo-labeling ─────────────────────────────────────────────────────
     # Pre-allocate a buffer large enough for X_train + MAX_PSEUDO rows.
     # X_train is copied into it once here — no further copies inside the loop.
-    print(f"\n🔁 Pseudo-labeling ({cfg['n_rounds']} rounds, strategy={args.strategy})...")
+    print(f"\n🔁 Pseudo-labeling (up to {cfg['n_rounds']} rounds)...")
     n_base  = len(X_train)
     X_buf   = np.empty((n_base + MAX_PSEUDO, X_train.shape[1]), dtype=np.float32)
     y_buf   = np.empty(n_base + MAX_PSEUDO, dtype=y_train.dtype)
@@ -292,30 +195,18 @@ def run_pipeline(args, seed: int):
         if n_pseudo_total > 0:
             acc_indices = np.where(accumulated_mask)[0]
             acc_probs   = probs_all[acc_indices]
-            mode        = cfg["mode"]
+            still_conf  = (acc_probs > cfg["high_conf"]) | (acc_probs < cfg["low_conf"])
 
-            if mode == "asymmetric":
-                still_conf = (acc_probs > cfg["churn_conf"]) | (acc_probs < cfg["no_churn_conf"])
-            elif mode == "curriculum":
-                high_conf, low_conf = cfg["round_thresholds"][min(round_i - 1, len(cfg["round_thresholds"]) - 1)]
-                still_conf = (acc_probs > high_conf) | (acc_probs < low_conf)
-            else:
-                still_conf = (acc_probs > cfg.get("high_conf", 0.70)) | (acc_probs < cfg.get("low_conf", 0.30))
-
-            # Remove rows no longer confident, refresh labels for the rest
-            keep_acc  = np.where(still_conf)[0]
-            drop_acc  = np.where(~still_conf)[0]
+            keep_acc = np.where(still_conf)[0]
+            drop_acc = np.where(~still_conf)[0]
             if len(drop_acc) > 0:
-                # Clear dropped rows from accumulated_mask
                 accumulated_mask[acc_indices[drop_acc]] = False
 
-            # Rewrite buffer with refreshed labels (keep_acc positions)
-            kept_indices = acc_indices[keep_acc]
-            kept_probs   = acc_probs[keep_acc]
-            new_labels   = (kept_probs > 0.5).astype(int)
-            new_weights  = np.abs(kept_probs - 0.5) * 2.0 if mode == "conf_weight" else np.full(len(keep_acc), cfg.get("pseudo_w", 1.0))
-
-            # Repack buffer: base rows + refreshed accumulated
+            # Rewrite buffer with refreshed labels
+            kept_indices   = acc_indices[keep_acc]
+            kept_probs     = acc_probs[keep_acc]
+            new_labels     = (kept_probs > 0.5).astype(int)
+            new_weights    = np.full(len(keep_acc), cfg["pseudo_w"])
             n_pseudo_total = len(kept_indices)
             X_buf[n_base:n_base + n_pseudo_total] = X_test[kept_indices]
             y_buf[n_base:n_base + n_pseudo_total] = new_labels
@@ -383,10 +274,12 @@ def run_pipeline(args, seed: int):
     else:
         auprc_test = trainer.auprc_train
 
-    reporter.print_performance(trainer.auprc_train, auprc_test)
     t_eval = time.time() - t0
 
-    print(f"\n⏱  Total runtime: {t_load + t_drift + t_mitigate + t_preprocess + t_train + t_eval:.1f}s")
+    total_time = t_load + t_drift + t_mitigate + t_preprocess + t_train + t_eval
+    reporter.print_final_hackathon_summary(drift_report, t_drift + t_mitigate, trainer.auprc_train, auprc_test, mv_report=mv_report)
+    print(f"⏱  Total runtime: {total_time:.1f}s")
+    trainer.save("../model.joblib")
 
     return test_ids, test_probs, trainer.auprc_train, auprc_test
 
@@ -394,7 +287,7 @@ def run_pipeline(args, seed: int):
 def main():
     args = parse_args()
     test_ids, test_probs, _, _ = run_pipeline(args, args.seed)
-    reporter = MultivariateReporter()
+    reporter = HackathonReporter()
     reporter.save_predictions(test_ids, test_probs, "prediction.csv")
     print("\n✅ Pipeline complete!\n")
 
