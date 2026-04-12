@@ -234,7 +234,7 @@ class MultivariateDriftDetector(DriftDetectorV1):
 
         clf = RandomForestClassifier(
             n_estimators=self.cbdt_n_estimators, max_depth=6,
-            min_samples_leaf=10, random_state=self.random_state, n_jobs=1,
+            min_samples_leaf=10, random_state=self.random_state, n_jobs=-1,
         )
         try:
             cv     = StratifiedKFold(n_splits=3, shuffle=True, random_state=self.random_state)
