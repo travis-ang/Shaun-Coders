@@ -128,6 +128,8 @@ class DriftDetectorV1:
 
         # REPLACED: Sequential for-loop with joblib multiprocessing
         def _train_and_eval(held_out):
+            import warnings
+            warnings.filterwarnings("ignore")
             mask       = month_arr == held_out
             X_tr, y_tr = X_arr[~mask], y_arr[~mask]
             X_ev, y_ev = X_arr[mask],  y_arr[mask]
