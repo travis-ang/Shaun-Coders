@@ -586,7 +586,7 @@ class DriftDetector:
         for c in X.select_dtypes(include="object").columns:
             X[c] = pd.factorize(X[c])[0]
 
-        y = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
+        y = train_df["ChurnStatus"].values.astype(int)
         model = LGBMClassifier(verbosity=-1, objective="binary", is_unbalance=True,
                                random_state=self.random_state, importance_type="gain")
         model.fit(X.values, y)
@@ -634,7 +634,7 @@ class DriftDetector:
             X_full[c] = pd.factorize(X_full[c])[0]
 
         X_arr     = X_full.values.astype(float)
-        y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
+        y_arr     = train_df["ChurnStatus"].values.astype(int)
         month_arr = train_df["month_idx"].values
 
         first_month = train_months[0]
@@ -718,7 +718,7 @@ class DriftDetector:
             X_full[c] = pd.factorize(X_full[c])[0]
 
         X_arr     = X_full.values.astype(float)
-        y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
+        y_arr     = train_df["ChurnStatus"].values.astype(int)
         month_arr = train_df["month_idx"].values
 
         def _fit_month(month):
@@ -775,7 +775,7 @@ class DriftDetector:
         if "ChurnStatus" not in combined.columns:
             return {"error": "ChurnStatus not available"}
         train_df     = combined[combined["__is_test__"] == 0].copy()
-        overall      = round(float((train_df["ChurnStatus"].str.strip().str.lower() == "yes").mean()), 4)
+        overall      = round(float(train_df["ChurnStatus"].values.astype(int).mean()), 4)
         total_records = len(train_df)
         avg_records   = total_records / train_df["month_idx"].nunique() if train_df["month_idx"].nunique() > 0 else 0
 
@@ -784,7 +784,7 @@ class DriftDetector:
         for m in sorted(train_df["month_idx"].unique()):
             mdf   = train_df[train_df["month_idx"] == m]
             label = self._idx_to_label.get(m, str(m))
-            month_rates[label]  = round(float((mdf["ChurnStatus"].str.strip().str.lower() == "yes").mean()), 4)
+            month_rates[label]  = round(float(mdf["ChurnStatus"].values.astype(int).mean()), 4)
             month_counts[label] = len(mdf)
 
         deviations        = {m: round(abs(r - overall), 4) for m, r in month_rates.items()}

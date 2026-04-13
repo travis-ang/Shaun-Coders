@@ -25,6 +25,7 @@ class DataLoader:
         self._normalise_categoricals()
         self._drop_constant_columns()
         self._add_month_index()
+        self._binarise_target()
 
         print(f"   Train : {self.train_df.shape}  |  months: {self._month_range(self.train_df)}")
         print(f"   Test  : {self.test_df.shape}  |  months: {self._month_range(self.test_df)}")
@@ -98,6 +99,18 @@ class DataLoader:
                 bad = df.loc[parsed.isna(), "Month"].unique().tolist()
                 warnings.warn(f"[DataLoader] Could not parse Month values: {bad}. These rows get month_idx=-1.", RuntimeWarning)
             df["month_idx"] = (parsed.dt.year * 12 + parsed.dt.month).fillna(-1).astype(int)
+
+    def _binarise_target(self):
+        """Convert ChurnStatus from 'Yes'/'No' strings to 1/0 integer once at load time."""
+        col = self.TARGET
+        if col in self.train_df.columns:
+            self.train_df[col] = (
+                self.train_df[col].astype(str).str.strip().str.lower() == "yes"
+            ).astype(np.int8)
+        if col in self.test_df.columns:
+            self.test_df[col] = (
+                self.test_df[col].astype(str).str.strip().str.lower() == "yes"
+            ).astype(np.int8)
 
     def _month_range(self, df):
         return ", ".join(
