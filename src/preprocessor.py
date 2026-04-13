@@ -216,7 +216,7 @@ class Preprocessor(BasePreprocessor):
         city_col = find("locationcity", "location_city", "city")
         if city_col:
             if fit:
-                self.eng_params["city_freq"] = df[city_col].value_counts().to_dict()
+                self.eng_params["city_freq"] = df[city_col].value_counts(normalize=True).to_dict()
             freq_map = self.eng_params.get("city_freq", {})
             new_features["LocationCityFreq"] = df[city_col].map(freq_map).fillna(0).astype(np.float32)
 
