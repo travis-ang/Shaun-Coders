@@ -83,11 +83,15 @@ class DriftMitigator:
                     f"range [{concept_mult.min():.3f}, {concept_mult.max():.3f}]"
                 )
 
-        # ── Step 6: Missing value indicators ─────────────────────────────────
+        # ── Step 5b: Label & volume drift correction ─────────────────────────
+        print("  [Mitigator] Correcting for label and volume drift...")
+        target_w = self._target_drift_weights(train_df, mv_report)
+
+        # ── Step 6: Missing value indicators ──────────────────────────────────
         train_df, test_df = self._add_missing_indicators(train_df, test_df, mv_report)
 
         # ── Step 7: Combine, clip, log-compress, normalise ───────────────────
-        combined_w  = weights * cbdt_dr * concept_mult
+        combined_w  = weights * cbdt_dr * concept_mult * target_w
         combined_w  = np.clip(combined_w, 0.05, 20.0)
         combined_w  = np.log1p(combined_w)
         combined_w /= combined_w.mean()
@@ -317,6 +321,83 @@ class DriftMitigator:
             )
 
         return train_df, test_df
+
+    # ── Step 5b: Label & volume drift correction ─────────────────────────────
+
+    def _target_drift_weights(self, train_df, mv_report):
+        """
+        Per-month label and volume drift correction.
+
+        Label correction: for each month whose churn rate deviates >5% from
+        the overall prior, reweight positives and negatives independently so
+        the month looks like the global class distribution.
+          pos_weight = overall_churn / month_churn
+          neg_weight = (1 - overall_churn) / (1 - month_churn)
+
+        Volume correction: for each month whose record count deviates >20%
+        from the monthly average, scale its samples by avg_records / count
+        so high-volume months don't dominate training.
+        """
+        if (
+            not mv_report
+            or "Month" not in train_df.columns
+            or "ChurnStatus" not in train_df.columns
+        ):
+            return np.ones(len(train_df))
+
+        target = mv_report.get("target", {})
+        if not target or "error" in target:
+            return np.ones(len(train_df))
+
+        overall_churn = target.get("overall_churn_rate")
+        avg_records   = target.get("avg_records_per_month")
+        month_rates   = target.get("month_rates", {})
+        month_counts  = target.get("month_counts", {})
+        flagged_label = target.get("flagged_months", {})
+        flagged_vol   = target.get("flagged_volume_months", {})
+
+        if overall_churn is None or avg_records is None or not month_rates:
+            return np.ones(len(train_df))
+
+        weights     = np.ones(len(train_df), dtype=float)
+        month_col   = train_df["Month"].values
+        is_positive = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").values
+
+        # ── Label correction (flagged months only) ────────────────────────────
+        if flagged_label and 0 < overall_churn < 1:
+            for month in flagged_label:
+                m_churn = month_rates.get(month)
+                if m_churn is None or not (0 < m_churn < 1):
+                    continue
+                mask  = month_col == month
+                pos_w = np.clip(overall_churn / m_churn,             0.1, 10.0)
+                neg_w = np.clip((1 - overall_churn) / (1 - m_churn), 0.1, 10.0)
+                weights[mask & is_positive]  *= pos_w
+                weights[mask & ~is_positive] *= neg_w
+
+            self.mitigation_log["__label_drift_correction__"] = (
+                f"Per-month class-prior correction applied to "
+                f"{len(flagged_label)} flagged months: {list(flagged_label.keys())}"
+            )
+
+        # ── Volume correction (flagged months only) ───────────────────────────
+        if flagged_vol and avg_records > 0:
+            for month in flagged_vol:
+                count = month_counts.get(month)
+                if not count:
+                    continue
+                mask  = month_col == month
+                vol_w = np.clip(avg_records / count, 0.2, 5.0)
+                weights[mask] *= vol_w
+
+            self.mitigation_log["__volume_drift_correction__"] = (
+                f"Volume reweighting applied to "
+                f"{len(flagged_vol)} flagged months: {list(flagged_vol.keys())}"
+            )
+
+        weights = np.where(np.isfinite(weights), weights, 1.0)
+        weights /= weights.mean()
+        return weights
 
     # ── Step 6: Missing value indicators ─────────────────────────────────────
 

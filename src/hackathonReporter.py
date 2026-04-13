@@ -710,6 +710,14 @@ class HackathonReporter(MultivariateReporter):
 
         print(SEP)
 
+        # ── 1b. Monthly label & volume drift table ────────────────────────────
+        if mv_report:
+            self._print_monthly_drift_table(mv_report.get("target", {}))
+
+        # ── 1c. Monthly feature importance drift ──────────────────────────────
+        if mv_report:
+            self._print_monthly_feature_importance_drift(mv_report)
+
         # ── 2. Runtime table ──────────────────────────────────────────────────
         print("\n2. Runtime (in seconds)")
         print("+----------------+")
@@ -727,6 +735,84 @@ class HackathonReporter(MultivariateReporter):
         print("+-----------+---------+")
         print(f"| Test Set  | {auprc_test:<7.3f} |")
         print("+-----------+---------+\n")
+
+    def _print_monthly_drift_table(self, target: dict):
+        if not target or "error" in target:
+            return
+
+        month_rates   = target.get("month_rates",   {})
+        month_counts  = target.get("month_counts",  {})
+        deviations    = target.get("deviations",    {})
+        count_devs    = target.get("count_deviations", {})
+        flagged_label = target.get("flagged_months",        {})
+        flagged_vol   = target.get("flagged_volume_months", {})
+        overall       = target.get("overall_churn_rate",    float("nan"))
+        avg_records   = target.get("avg_records_per_month", float("nan"))
+
+        print(f"\n4. Monthly Label & Volume Drift")
+        print(f"   Overall churn rate: {overall:.4f}  |  Avg records/month: {avg_records:.0f}")
+
+        SEP = f"+{'-'*14}+{'-'*12}+{'-'*12}+{'-'*10}+{'-'*10}+{'-'*18}+"
+        print(SEP)
+        print(f"| {'Month':<12} | {'Churn Rate':<10} | {'Records':<10} | "
+              f"{'Lbl Dev':<8} | {'Vol Dev':<8} | {'Flags':<16} |")
+        print(SEP)
+
+        for month in sorted(month_rates.keys()):
+            rate      = month_rates.get(month, float("nan"))
+            count     = month_counts.get(month, 0)
+            lbl_dev   = deviations.get(month, 0.0)
+            vol_dev   = count_devs.get(month, 0.0)
+            flags     = []
+            if month in flagged_label:
+                flags.append("label ⚠")
+            if month in flagged_vol:
+                flags.append("volume ⚠")
+            flag_str  = ", ".join(flags)
+            print(f"| {month:<12} | {rate:<10.4f} | {count:<10} | "
+                  f"{lbl_dev:<8.4f} | {vol_dev:<8.4f} | {flag_str:<16} |")
+
+        print(SEP)
+
+    def _print_monthly_feature_importance_drift(self, mv_report: dict):
+        fi = (mv_report or {}).get("monthly_feature_importance", {})
+        if not fi or "error" in fi:
+            return
+
+        monthly      = fi.get("monthly_importances", {})
+        top_features = fi.get("top_features", [])
+        if not monthly or not top_features:
+            return
+
+        months  = fi.get("ordered_months") or sorted(monthly.keys())
+        FEAT_W  = 26
+        MON_W   = 7
+
+        header = f"\n5. Monthly Feature Importance Drift — Top {len(top_features)} Features"
+        print(header)
+        print("   (Normalised gain per month; 1.00 = highest-importance feature that month)\n")
+
+        # Header row
+        row = f"  {'Feature':<{FEAT_W}}"
+        sep = f"  {'-' * FEAT_W}"
+        for m in months:
+            label = str(m)[:MON_W]
+            row  += f" | {label:^{MON_W}}"
+            sep  += f"-+-{'-' * MON_W}"
+        print(row)
+        print(sep)
+
+        for feat in top_features:
+            row = f"  {feat[:FEAT_W]:<{FEAT_W}}"
+            for m in months:
+                val = monthly.get(m, {}).get(feat, float("nan"))
+                if val != val:
+                    cell = f"{'nan':^{MON_W}}"
+                else:
+                    cell = f"{val:^{MON_W}.2f}"
+                row += f" | {cell}"
+            print(row)
+        print()
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 

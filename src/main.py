@@ -118,6 +118,11 @@ def run_pipeline(args, seed: int):
     print(f"   Train vs test drift   : {len(detector.drifted_columns)} features")
     print(f"   Full timeline drift   : {len(detector.temporal_drifted_columns)} features")
 
+    print("   Computing monthly feature importance drift (full train data)...")
+    mv_report["monthly_feature_importance"] = detector.compute_monthly_feature_importances(
+        loader.train_df, ignore_cols=DataLoader.DROP_COLS
+    )
+
     # ── 4. Mitigate ────────────────────────────────────────────────────────────
     print("\n🛠️  Mitigating drift (MultivariateMitigator)...")
     t0        = time.time()
