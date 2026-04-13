@@ -160,9 +160,6 @@ class DriftDetector:
         self._create_drift_report(train_months, cols)
         self._create_train_month_similarity_report(train_months, cols)
 
-        # LOO AUPRC baseline (univariate)
-        self.auprc = self._compute_loo_auprc(combined, train_months, cols)
-
         # ── Multivariate — uses original un-factorized data ────────────────────
         mv_cols = [
             c for c in combined_original.columns
@@ -180,44 +177,6 @@ class DriftDetector:
 
     # ==========================================================================
     # Univariate detection
-    # ==========================================================================
-
-    def _compute_loo_auprc(self, combined, train_months, cols):
-        if "ChurnStatus" not in combined.columns or len(train_months) < 3:
-            return None
-
-        feature_cols = [c for c in cols if c in combined.columns and combined[c].nunique() > 1]
-        train_df     = combined[combined["__is_test__"] == 0].copy()
-
-        for c in feature_cols:
-            if pd.api.types.is_numeric_dtype(train_df[c]):
-                train_df[c] = train_df[c].fillna(train_df[c].median())
-            else:
-                train_df[c] = train_df[c].fillna(-1)
-
-        X_arr     = train_df[feature_cols].values.astype(float)
-        y_arr     = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").astype(int).values
-        month_arr = train_df["month_idx"].values
-
-        def _train_and_eval(held_out):
-            warnings.filterwarnings("ignore")
-            mask       = month_arr == held_out
-            X_tr, y_tr = X_arr[~mask], y_arr[~mask]
-            X_ev, y_ev = X_arr[mask],  y_arr[mask]
-            if len(X_ev) == 0 or len(np.unique(y_ev)) < 2:
-                return None
-            try:
-                m = LGBMClassifier(verbosity=-1, objective="binary", is_unbalance=True,
-                                   random_state=42, importance_type="gain")
-                m.fit(X_tr, y_tr)
-                return float(average_precision_score(y_ev, m.predict_proba(X_ev)[:, 1]))
-            except Exception:
-                return None
-
-        auprcs = Parallel(n_jobs=-1)(delayed(_train_and_eval)(m) for m in train_months)
-        auprcs = [a for a in auprcs if a is not None]
-        return round(float(np.mean(auprcs)), 4) if auprcs else None
-
     def _create_temporal_report(self, months, cols):
         col_monthly = {}
         first_month = months[0]
