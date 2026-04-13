@@ -176,16 +176,12 @@ def run_pipeline(args, seed: int):
     # Pre-allocate a buffer large enough for X_train + MAX_PSEUDO rows.
     # X_train is copied into it once here — no further copies inside the loop.
     print(f"\n🔁 Pseudo-labeling (up to {cfg['n_rounds']} rounds)...")
-    n_base  = len(X_train)
-    X_buf   = np.empty((n_base + MAX_PSEUDO, X_train.shape[1]), dtype=np.float32)
-    y_buf   = np.empty(n_base + MAX_PSEUDO, dtype=y_train.dtype)
-    w_buf   = np.empty(n_base + MAX_PSEUDO, dtype=np.float32)
-    X_buf[:n_base] = X_train
-    y_buf[:n_base] = y_train
-    w_buf[:n_base] = train_weights
+    n_base = len(X_train)
 
     accumulated_mask = np.zeros(len(X_test), dtype=bool)  # which test rows are in buffer
     n_pseudo_total   = 0
+    # Pseudo rows stored as growing lists — appended each round, concatenated only at train time
+    X_pseudo_list, y_pseudo_list, w_pseudo_list = [], [], []
 
     # Early stopping state
     _best_pseudo_auprc  = 0.0
@@ -207,15 +203,13 @@ def run_pipeline(args, seed: int):
             if len(drop_acc) > 0:
                 accumulated_mask[acc_indices[drop_acc]] = False
 
-            # Rewrite buffer with refreshed labels
-            kept_indices   = acc_indices[keep_acc]
-            kept_probs     = acc_probs[keep_acc]
-            new_labels     = (kept_probs > 0.5).astype(int)
-            new_weights    = np.full(len(keep_acc), cfg["pseudo_w"])
+            # Rebuild pseudo lists keeping only still-confident rows
+            kept_indices = acc_indices[keep_acc]
+            kept_probs   = acc_probs[keep_acc]
+            X_pseudo_list = [X_test[kept_indices]]
+            y_pseudo_list = [(kept_probs > 0.5).astype(int)]
+            w_pseudo_list = [np.full(len(keep_acc), cfg["pseudo_w"])]
             n_pseudo_total = len(kept_indices)
-            X_buf[n_base:n_base + n_pseudo_total] = X_test[kept_indices]
-            y_buf[n_base:n_base + n_pseudo_total] = new_labels
-            w_buf[n_base:n_base + n_pseudo_total] = new_weights
 
             if len(drop_acc) > 0:
                 print(f"   Refreshed: {n_pseudo_total} kept, {len(drop_acc)} dropped (no longer confident)")
@@ -237,24 +231,25 @@ def run_pipeline(args, seed: int):
 
         pseudo_mask, pseudo_labels, pseudo_w, n = result
         accumulated_mask |= pseudo_mask
-        slot = n_base + n_pseudo_total
-        X_buf[slot:slot + n] = X_test[pseudo_mask]
-        y_buf[slot:slot + n] = pseudo_labels
-        w_buf[slot:slot + n] = pseudo_w
+        X_pseudo_list.append(X_test[pseudo_mask])
+        y_pseudo_list.append(pseudo_labels)
+        w_pseudo_list.append(pseudo_w)
         n_pseudo_total += n
 
         print(f"   Accumulated total: {n_pseudo_total} pseudo rows")
+        X_combined = np.concatenate([X_train] + X_pseudo_list)
+        y_combined = np.concatenate([y_train] + y_pseudo_list)
+        w_combined = np.concatenate([train_weights] + w_pseudo_list)
         trainer = Trainer(seed=seed)
         trainer.train(
-            X_buf[:n_base + n_pseudo_total],
-            y_buf[:n_base + n_pseudo_total],
-            sample_weights=w_buf[:n_base + n_pseudo_total],
+            X_combined, y_combined,
+            sample_weights=w_combined,
             cat_feature_indices=preprocessor.cat_feature_indices,
         )
 
         # ── Early stopping: check AU-PRC improvement on test set ──────────────
         if DataLoader.TARGET in test_corrected.columns:
-            y_test_es  = (test_corrected[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
+            y_test_es  = test_corrected[DataLoader.TARGET].values.astype(int)
             round_auprc = trainer.evaluate_test(X_test, y_test_es)
             improvement = round_auprc - _best_pseudo_auprc
             if improvement >= _EARLY_STOP_DELTA:
@@ -274,7 +269,7 @@ def run_pipeline(args, seed: int):
     test_probs = trainer.predict_proba(X_test)
 
     if DataLoader.TARGET in test_corrected.columns:
-        y_test     = (test_corrected[DataLoader.TARGET].str.strip().str.lower() == "yes").astype(int).values
+        y_test     = test_corrected[DataLoader.TARGET].values.astype(int)
         auprc_test = trainer.evaluate_test(X_test, y_test)
     else:
         auprc_test = trainer.auprc_train

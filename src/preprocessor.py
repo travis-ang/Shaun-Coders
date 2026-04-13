@@ -24,7 +24,7 @@ class BasePreprocessor:
         X_train = train_df[self.feature_cols]
         X_test  = test_df[[c for c in self.feature_cols if c in test_df.columns]]
 
-        y_train = (train_df[self.TARGET].str.strip().str.lower() == "yes").astype(int).values
+        y_train = train_df[self.TARGET].values.astype(int)
 
         X_train = self._impute(X_train, fit=True)
         X_test  = self._impute(X_test,  fit=False)
@@ -122,7 +122,7 @@ class BasePreprocessor:
         if binary_cols:
                 counts = np.zeros(len(df), dtype = np.int16)
                 for c in binary_cols:
-                    counts += (df[c].str.strip() == "yes").astype(np.int16)
+                    counts += (df[c] == "yes").astype(np.int16)
                 df["fe_service_count"] = counts
 
         if "month_idx" in cols:
@@ -210,7 +210,7 @@ class Preprocessor(BasePreprocessor):
         referred_col  = find("referredafriend", "referred_a_friend", "referredfriend")
         referrals_col = find("numberofreferrals", "number_of_referrals", "numofreferrals")
         if referred_col and referrals_col:
-            referred = (df[referred_col].astype(str).str.strip().str.lower() == "yes").astype(np.float32)
+            referred = (df[referred_col] == "yes").astype(np.float32)
             new_features["fe_referral_interaction"] = referred * df[referrals_col].values
 
         city_col = find("locationcity", "location_city", "city")

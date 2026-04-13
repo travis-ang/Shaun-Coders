@@ -246,7 +246,11 @@ class DriftMitigator:
 
         X_train_all = train_df[num_cols].fillna(train_medians).values.astype(np.float32)
         X_train_sc  = scaler.transform(X_train_all)
-        p_hat       = clf.predict_proba(X_train_sc)[:, 1]
+        BATCH_SIZE  = 100_000
+        p_hat       = np.empty(len(X_train_sc), dtype=np.float32)
+        for start in range(0, len(X_train_sc), BATCH_SIZE):
+            end             = start + BATCH_SIZE
+            p_hat[start:end] = clf.predict_proba(X_train_sc[start:end])[:, 1]
 
         p_hat = np.clip(p_hat, 0.02, 0.98)
         dr    = p_hat / (1.0 - p_hat)
@@ -288,16 +292,31 @@ class DriftMitigator:
         # Z-score features: stats from train, applied to both
         if "month_idx" in train_df.columns:
             z_cols        = driver_cols[:5]
-            grouped       = train_df.groupby("month_idx")[z_cols]
-            all_means     = grouped.mean()
-            all_stds      = grouped.std().clip(lower=eps)
             overall_means = train_df[z_cols].mean()
             overall_stds  = train_df[z_cols].std().clip(lower=eps)
 
+            # Compute per-month mean and std using numpy for speed at large scale
+            month_idx_arr = train_df["month_idx"].values
+            unique_months = np.unique(month_idx_arr)
+            month_means   = {}
+            month_stds    = {}
+            for col in z_cols:
+                col_vals = train_df[col].to_numpy(dtype=np.float32, na_value=np.nan)
+                means    = {}
+                stds     = {}
+                for m in unique_months:
+                    mask   = month_idx_arr == m
+                    vals   = col_vals[mask]
+                    finite = vals[np.isfinite(vals)]
+                    means[m] = float(np.mean(finite)) if len(finite) > 0 else float(overall_means[col])
+                    stds[m]  = max(float(np.std(finite)), eps) if len(finite) > 1 else float(overall_stds[col])
+                month_means[col] = means
+                month_stds[col]  = stds
+
             for df in [train_df, test_df]:
                 for col in z_cols:
-                    row_means = df["month_idx"].map(all_means[col]).fillna(overall_means[col])
-                    row_stds  = df["month_idx"].map(all_stds[col]).fillna(overall_stds[col])
+                    row_means = df["month_idx"].map(month_means[col]).fillna(overall_means[col])
+                    row_stds  = df["month_idx"].map(month_stds[col]).fillna(overall_stds[col])
                     z = ((df[col] - row_means) / row_stds).fillna(0.0).clip(-5.0, 5.0)
                     df[f"fe_mv_z_{col[:25]}"] = z.astype(np.float32)
 
@@ -361,7 +380,7 @@ class DriftMitigator:
 
         weights     = np.ones(len(train_df), dtype=float)
         month_col   = train_df["Month"].values
-        is_positive = (train_df["ChurnStatus"].str.strip().str.lower() == "yes").values
+        is_positive = train_df["ChurnStatus"].values.astype(bool)
 
         # ── Label correction (flagged months only) ────────────────────────────
         if flagged_label and 0 < overall_churn < 1:
