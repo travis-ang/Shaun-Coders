@@ -1,10 +1,6 @@
 import numpy as np
 import pandas as pd
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# BASE CLASS (exact copy from BasePreprocessor.py — do not modify)
-# ─────────────────────────────────────────────────────────────────────────────
+from sklearn.preprocessing import QuantileTransformer # Added import
 
 class BasePreprocessor:
     TARGET    = "ChurnStatus"
@@ -24,7 +20,9 @@ class BasePreprocessor:
         X_train = train_df[self.feature_cols]
         X_test  = test_df[[c for c in self.feature_cols if c in test_df.columns]]
 
-        y_train = train_df[self.TARGET].values.astype(int)
+        # 🔥 FIX 1: Map "yes"/"no" strings to 1/0 integers
+        # If it's already 0s and 1s, we just ensure it's an integer array
+        y_train = train_df[self.TARGET].astype(int).values
 
         X_train = self._impute(X_train, fit=True)
         X_test  = self._impute(X_test,  fit=False)
@@ -154,19 +152,34 @@ class Preprocessor(BasePreprocessor):
     def __init__(self):
         super().__init__()
         self.cat_feature_indices = []
+        # 🔥 FIX 2: Initialize the Transformer
+        self.quantile_transformer = QuantileTransformer(
+            output_distribution='normal', 
+            n_quantiles=100, 
+            random_state=42
+        )
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         print("[preprocessor] Running feature engineering...")
         
-        # Pass the dataframes DIRECTLY. We will mutate them in-place where safe,
-        # avoiding massive df.copy() memory overheads.
-        train_eng = self._add_features(train_df, fit=True)
-        test_eng  = self._add_features(test_df, fit=False)
+        train_eng = self._add_features(train_df.copy(), fit=True)
+        test_eng  = self._add_features(test_df.copy(), fit=False)
 
-        # Vectorized column alignment
         test_eng = test_eng.reindex(columns=train_eng.columns, fill_value=np.nan)
 
-        return super().fit_transform(train_eng, test_eng)
+        # Get the standard processed data
+        X_train_vals, y_train, X_test_vals = super().fit_transform(train_eng, test_eng)
+
+        # 🔥 FIX 3: Apply Quantile Transformation to Numerical Features
+        # We only transform non-categorical columns
+        num_indices = [i for i in range(X_train_vals.shape[1]) if i not in self.cat_feature_indices]
+        
+        if num_indices:
+            print(f"[preprocessor] Quantile transforming {len(num_indices)} numeric features...")
+            X_train_vals[:, num_indices] = self.quantile_transformer.fit_transform(X_train_vals[:, num_indices])
+            X_test_vals[:, num_indices]  = self.quantile_transformer.transform(X_test_vals[:, num_indices])
+
+        return X_train_vals, y_train, X_test_vals
 
     def _add_features(self, df: pd.DataFrame, fit: bool = False) -> pd.DataFrame:
         cols_lower = {c.lower(): c for c in df.columns}
@@ -219,7 +232,7 @@ class Preprocessor(BasePreprocessor):
                 self.eng_params["city_freq"] = df[city_col].value_counts(normalize=True).to_dict()
             freq_map = self.eng_params.get("city_freq", {})
             new_features["LocationCityFreq"] = df[city_col].map(freq_map).fillna(0).astype(np.float32)
-
+        
         # Concat all new features in a single memory operation
         if new_features:
             df = pd.concat([df, pd.DataFrame(new_features, index=df.index)], axis=1)

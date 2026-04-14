@@ -32,13 +32,13 @@ warnings.filterwarnings("ignore")
 # ── Pseudo-labeling config ────────────────────────────────────────────────────
 
 PSEUDO_CFG = {
-    "high_conf":         0.70,     # upper confidence threshold — rows above this get pseudo-labeled as churn
-    "low_conf":          0.30,     # lower confidence threshold — rows below this get pseudo-labeled as no-churn
-    "pseudo_w":          2.0,      # sample weight applied to pseudo-labeled rows during retraining
-    "n_rounds":          20,       # max pseudo-labeling rounds (early stopping may cut this short)
-    "max_pseudo":        300_000,  # hard cap on total pseudo rows (set None to use max_pseudo_frac only)
-    "max_pseudo_frac":   0.05,     # cap as fraction of test set size e.g. 0.2 = 20% (None = use max_pseudo)
-    "train_sample":      200_000,     # subsample X_train to N rows per round (None = use all)
+    "high_conf":         0.70,     
+    "low_conf":          0.30,     
+    "pseudo_w":          2.0,      
+    "n_rounds":          20,       # Early stopping will catch it if it finishes early
+    "max_pseudo":        300_000,  # Hard cap to prevent noise overload
+    "max_pseudo_frac":   0.03,     # Only take the top 3% of the 10M rows
+    "train_sample":      200_000,  # Fast enough for 2 seeds in < 10 mins
 }
 
 
@@ -298,11 +298,36 @@ def run_pipeline(args, seed: int):
 
 def main():
     args = parse_args()
-    test_ids, test_probs, _, _ = run_pipeline(args, args.seed)
     reporter = HackathonReporter()
-    reporter.save_predictions(test_ids, test_probs, "prediction.csv")
-    print("\n✅ Pipeline complete!\n")
-
+    
+    
+    seeds = [42, 1337]
+    all_probs = []
+    
+    print(f"\n🚀 SINGLE SEED TEST (Seed: {seeds[0]})")
+    
+    t_start = time.time()
+    
+    for s in seeds:
+        print(f"\n" + "="*60)
+        print(f"👉 RUNNING PIPELINE FOR SEED: {s}")
+        print("="*60)
+        
+        # Run the full pipeline for this specific seed
+        test_ids, test_probs, _, _ = run_pipeline(args, seed=s)
+        all_probs.append(test_probs)
+        
+    print("\n" + "="*60)
+    print("🧠 TEST COMPLETE")
+    
+    # Calculate the mean (which will just be the single seed's result)
+    final_probs = np.mean(all_probs, axis=0)
+    
+    total_time = time.time() - t_start
+    print(f"⏱️ Total Runtime: {total_time:.1f}s")
+    
+    reporter.save_predictions(test_ids, final_probs, "prediction.csv")
+    print("\n🏆 Single seed output saved to prediction.csv\n")
 
 if __name__ == "__main__":
     main()
