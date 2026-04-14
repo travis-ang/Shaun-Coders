@@ -295,19 +295,22 @@ def run_pipeline(args, seed: int):
     t_eval = time.time() - t0
 
     total_time = t_load + t_drift + t_mitigate + t_preprocess + t_train + t_eval
-    reporter.print_final_hackathon_summary(drift_report, t_drift + t_mitigate, trainer.auprc_train, auprc_test, mv_report=mv_report)
+    reporter.print_final_hackathon_summary(drift_report, t_drift + t_mitigate, trainer.auprc_train, auprc_test,
+                                           mv_report=mv_report, mitigation_log=mitigator.mitigation_log)
     print(f"⏱  Total runtime: {total_time:.1f}s")
     trainer.save("../model.joblib")
 
     # ── Save report for dashboard ──────────────────────────────────────────────
     _save_report(drift_report, temporal_report, mv_report,
-                 trainer.auprc_train, auprc_test, t_drift, t_mitigate)
+                 trainer.auprc_train, auprc_test, t_drift, t_mitigate,
+                 mitigation_log=mitigator.mitigation_log)
 
     return test_ids, test_probs, trainer.auprc_train, auprc_test
 
 
 def _save_report(drift_report, temporal_report, mv_report,
-                 auprc_train, auprc_test, t_drift, t_mitigate):
+                 auprc_train, auprc_test, t_drift, t_mitigate,
+                 mitigation_log=None):
     """Serialise pipeline outputs to ../report.json for the dashboard."""
 
     class _Enc(json.JSONEncoder):
@@ -326,6 +329,7 @@ def _save_report(drift_report, temporal_report, mv_report,
         "drift_report":       drift_report,
         "temporal_report":    temporal_report,
         "mv_report":          mv_report,
+        "mitigation_log":     mitigation_log or {},
     }
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

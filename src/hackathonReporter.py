@@ -26,7 +26,7 @@ class HackathonReporter:
         print(f"📄 Predictions saved to: {filepath}")
 
     def print_final_hackathon_summary(self, drift_report, time_taken, auprc_train, auprc_test,
-                                       mv_report=None):
+                                       mv_report=None, mitigation_log=None):
         W, T, DT, D, M = self._W_COL, self._W_TYPE, self._W_DTYPE, self._W_DESC, self._W_MIT
         SEP = f"+{'-'*(W+2)}+{'-'*(T+2)}+{'-'*(DT+2)}+{'-'*(D+2)}+{'-'*(M+2)}+"
 
@@ -36,6 +36,8 @@ class HackathonReporter:
             top = mv_report.get("joint", {}).get("cbdt", {}).get("top_drift_drivers", [])
             cbdt_drivers = {feat for feat, _ in top}
             concept_drifted_flag = bool(mv_report.get("concept", {}).get("concept_drift_detected"))
+
+        self._mitigation_log = mitigation_log or {}
 
         # ── 1. Drift table ────────────────────────────────────────────────────
         print("\n1. Data Drift Detection & Mitigation Summary")
@@ -56,7 +58,7 @@ class HackathonReporter:
                 drift_type = self._classify_drift_type(col, cbdt_drivers, concept_drifted_flag)
                 drift_type = drift_type[:DT].ljust(DT)
                 desc       = self._drift_description(info)[:D].ljust(D)
-                mit        = self._mitigation_method(info)[:M].ljust(M)
+                mit        = self._mitigation_method(info, col=col)[:M].ljust(M)
                 print(f"| {col_name} | {col_type} | {drift_type} | {desc} | {mit} |")
 
         print(SEP)
@@ -175,22 +177,55 @@ class HackathonReporter:
         return "Numeric" if "numeric" in str(info.get("type", "")).lower() else "Categorical"
 
     def _drift_description(self, info: dict) -> str:
-        psi = float(info.get("psi", 0.0) or 0.0)
+        psi  = float(info.get("psi",  0.0) or 0.0)
+        wass = float(info.get("wasserstein", 0.0) or 0.0)
         if "wasserstein" in info:
+            skew_shift = info.get("skew_shift")
+            range_exp  = info.get("range_explode")
+            if range_exp:
+                return f"Feature range explodes in test set (PSI={psi:.3f}, W={wass:.3f})"
+            if skew_shift == "left":
+                return f"Greater left-skewness in test vs train (PSI={psi:.3f}, W={wass:.3f})"
+            if skew_shift == "right":
+                return f"Greater right-skewness in test vs train (PSI={psi:.3f}, W={wass:.3f})"
             if psi >= 0.25:
-                return f"Severely shifted in test set (PSI={psi:.3f})"
+                return f"Severe mean/variance shift in test set (PSI={psi:.3f}, W={wass:.3f})"
             if psi >= 0.10:
-                return f"Moderately shifted in test set (PSI={psi:.3f})"
-            return f"Mildly shifted in test set (PSI={psi:.3f})"
+                return f"Moderate distribution shift in test set (PSI={psi:.3f}, W={wass:.3f})"
+            return f"Mild distribution shift in test set (PSI={psi:.3f}, W={wass:.3f})"
         if "tvd" in info:
             if info.get("majority_class_switch"):
-                return "Dominant category changed (train vs test)"
-            return f"Category proportions shifted (TVD={info.get('tvd', 0.0):.3f})"
+                return f"Dominant category changed in test set (TVD={info.get('tvd',0):.3f})"
+            return f"Category proportions shifted in test set (TVD={info.get('tvd',0):.3f})"
         if "new_category_ratio" in info:
-            return f"New categories in test set (ratio={info.get('new_category_ratio', 0.0):.3f})"
+            r = info.get("new_category_ratio", 0.0)
+            return f"New unseen categories in test set ({r:.1%} of values)"
         return f"Distribution shifted in test set ({info.get('severity', 'detected')})"
 
-    def _mitigation_method(self, info: dict) -> str:
-        if "wasserstein" in info:
-            return "Proximity Reweighting"
-        return "Frequency Reweighting"
+    def _mitigation_method(self, info: dict, col: str = "") -> str:
+        log = getattr(self, "_mitigation_log", {})
+        logged = log.get(col, "")
+
+        is_numeric = "wasserstein" in info
+        psi = float(info.get("psi", 0.0) or 0.0)
+        cbdt_applied = "__cbdt_density_ratio__" in log
+        temporal_applied = "__temporal_similarity__" in log
+
+        if is_numeric:
+            parts = []
+            if psi >= 0.25:
+                parts.append("Proximity Reweighting (strong)")
+            elif psi >= 0.10:
+                parts.append("Proximity Reweighting")
+            else:
+                parts.append("Proximity Reweighting (mild)")
+            if cbdt_applied:
+                parts.append("CBDT Density Ratio")
+            if temporal_applied:
+                parts.append("Temporal Reweighting")
+            return " + ".join(parts[:2])  # keep it concise
+        else:
+            parts = ["Frequency Ratio Reweighting"]
+            if cbdt_applied:
+                parts.append("CBDT Density Ratio")
+            return " + ".join(parts[:2])

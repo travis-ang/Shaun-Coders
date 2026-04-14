@@ -37,13 +37,14 @@ if data is None:
     st.error("No report.json found. Run the pipeline first: `python ./src/main.py ...`")
     st.stop()
 
-drift_report    = data.get("drift_report", {})
-temporal_report = data.get("temporal_report", {})
-mv_report       = data.get("mv_report", {})
-auprc_train     = data.get("auprc_train", 0)
-auprc_test      = data.get("auprc_test", 0)
-t_drift         = data.get("t_drift", 0)
-t_mitigate      = data.get("t_mitigate", 0)
+drift_report     = data.get("drift_report", {})
+temporal_report  = data.get("temporal_report", {})
+mv_report        = data.get("mv_report", {})
+mitigation_log   = data.get("mitigation_log", {})
+auprc_train      = data.get("auprc_train", 0)
+auprc_test       = data.get("auprc_test", 0)
+t_drift          = data.get("t_drift", 0)
+t_mitigate       = data.get("t_mitigate", 0)
 
 # ── Header ────────────────────────────────────────────────────────────────────
 
@@ -65,10 +66,101 @@ st.divider()
 
 # ── Tab layout ────────────────────────────────────────────────────────────────
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "Feature Drift", "Multivariate", "Concept Drift",
+tab0, tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "Drift & Mitigation", "Feature Drift", "Multivariate", "Concept Drift",
     "Label & Volume", "Feature Importance"
 ])
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Tab 0 — Drift Detection & Mitigation Summary
+# ══════════════════════════════════════════════════════════════════════════════
+
+with tab0:
+    st.subheader("Drift Detection & Mitigation Summary")
+    st.caption("One row per drifted feature — showing what was detected and how it was mitigated.")
+
+    cbdt_drivers = {feat for feat, _ in mv_report.get("joint", {}).get("cbdt", {}).get("top_drift_drivers", [])}
+    concept_drifted = bool(mv_report.get("concept", {}).get("concept_drift_detected"))
+    cbdt_applied    = "__cbdt_density_ratio__" in mitigation_log
+    temporal_applied = "__temporal_similarity__" in mitigation_log
+
+    def _drift_type(col):
+        if col in cbdt_drivers and concept_drifted: return "Concept + Multivariate"
+        if col in cbdt_drivers: return "Multivariate"
+        if concept_drifted:     return "Concept"
+        return "Covariate"
+
+    def _col_type(info):
+        if "wasserstein" in info: return "Numeric"
+        if "tvd" in info or "new_category_ratio" in info: return "Categorical"
+        return "Numeric" if "numeric" in str(info.get("type","")).lower() else "Categorical"
+
+    def _description(info):
+        psi  = float(info.get("psi",  0.0) or 0.0)
+        wass = float(info.get("wasserstein", 0.0) or 0.0)
+        if "wasserstein" in info:
+            if psi >= 0.25: return f"Severe mean/variance shift in test set (PSI={psi:.3f}, W={wass:.3f})"
+            if psi >= 0.10: return f"Moderate distribution shift in test set (PSI={psi:.3f}, W={wass:.3f})"
+            return f"Mild distribution shift in test set (PSI={psi:.3f}, W={wass:.3f})"
+        if "tvd" in info:
+            if info.get("majority_class_switch"): return f"Dominant category changed (TVD={info.get('tvd',0):.3f})"
+            return f"Category proportions shifted (TVD={info.get('tvd',0):.3f})"
+        if "new_category_ratio" in info:
+            return f"New unseen categories in test ({info.get('new_category_ratio',0):.1%} of values)"
+        return f"Distribution shifted ({info.get('severity','detected')})"
+
+    def _mitigation(info, col):
+        is_num = "wasserstein" in info
+        psi    = float(info.get("psi", 0.0) or 0.0)
+        parts  = []
+        if is_num:
+            parts.append("Proximity Reweighting (strong)" if psi >= 0.25 else "Proximity Reweighting")
+        else:
+            parts.append("Frequency Ratio Reweighting")
+        if cbdt_applied:    parts.append("CBDT Density Ratio")
+        if temporal_applied: parts.append("Temporal Reweighting")
+        return " + ".join(parts[:2])
+
+    drifted = {c: v for c, v in drift_report.items() if v.get("drift")}
+
+    if drifted:
+        rows = []
+        for col, info in drifted.items():
+            rows.append({
+                "Feature":          col,
+                "Column Type":      _col_type(info),
+                "Drift Type":       _drift_type(col),
+                "Drift Description": _description(info),
+                "Drift Mitigation": _mitigation(info, col),
+                "PSI":              round(float(info.get("psi", 0) or 0), 4),
+                "Severity":         info.get("severity", ""),
+            })
+        df_mit = pd.DataFrame(rows).sort_values("PSI", ascending=False)
+
+        # Colour-code severity
+        def _sev_colour(sev):
+            return {"very low": "🟢", "low": "🟡", "moderate": "🟠",
+                    "high": "🔴", "severe": "🔴"}.get(sev, "⚪")
+
+        df_mit[""] = df_mit["Severity"].map(_sev_colour)
+        st.dataframe(
+            df_mit[["", "Feature", "Column Type", "Drift Type", "Drift Description", "Drift Mitigation", "PSI", "Severity"]],
+            use_container_width=True,
+            height=min(600, 50 + len(df_mit) * 35),
+        )
+
+        st.divider()
+        st.subheader("Global Mitigation Strategies Applied")
+        global_keys = ["__cbdt_density_ratio__", "__temporal_similarity__",
+                       "__concept_continuous_weight__", "__label_drift_correction__",
+                       "__volume_drift_correction__", "__mv_drift_robust_features__",
+                       "__missing_indicators__"]
+        for k in global_keys:
+            if k in mitigation_log:
+                label = k.strip("_").replace("_", " ").title()
+                st.markdown(f"**{label}:** {mitigation_log[k]}")
+    else:
+        st.success("No drift detected — no mitigation required.")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Tab 1 — Feature Drift
