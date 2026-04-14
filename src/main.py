@@ -146,6 +146,13 @@ def run_pipeline(args, seed: int):
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
     t_preprocess     = time.time() - t0
 
+    # Free DataFrames — only numpy arrays needed from here on
+    y_test_labels = (
+        test_corrected[DataLoader.TARGET].values.astype(int)
+        if DataLoader.TARGET in test_corrected.columns else None
+    )
+    del train_corrected, test_corrected, loader.train_df, loader.test_df
+
     # ── 7. Train ───────────────────────────────────────────────────────────────
     print("🚀 Training LightGBM with drift-corrected sample weights...")
     t0      = time.time()
@@ -251,17 +258,18 @@ def run_pipeline(args, seed: int):
         X_combined = np.concatenate([X_base, *X_pseudo_list])
         y_combined = np.concatenate([y_base, *y_pseudo_list])
         w_combined = np.concatenate([w_base, *w_pseudo_list])
+        prev_model = trainer.model
         trainer = Trainer(seed=seed)
         trainer.train(
             X_combined, y_combined,
             sample_weights=w_combined,
             cat_feature_indices=preprocessor.cat_feature_indices,
+            init_model=prev_model,
         )
 
         # ── Early stopping: check AU-PRC improvement on test set ──────────────
-        if DataLoader.TARGET in test_corrected.columns:
-            y_test_es  = test_corrected[DataLoader.TARGET].values.astype(int)
-            round_auprc = trainer.evaluate_test(X_test, y_test_es)
+        if y_test_labels is not None:
+            round_auprc = trainer.evaluate_test(X_test, y_test_labels)
             improvement = round_auprc - _best_pseudo_auprc
             if improvement >= _EARLY_STOP_DELTA:
                 _best_pseudo_auprc = round_auprc
@@ -279,9 +287,8 @@ def run_pipeline(args, seed: int):
     t0         = time.time()
     test_probs = trainer.predict_proba(X_test)
 
-    if DataLoader.TARGET in test_corrected.columns:
-        y_test     = test_corrected[DataLoader.TARGET].values.astype(int)
-        auprc_test = trainer.evaluate_test(X_test, y_test)
+    if y_test_labels is not None:
+        auprc_test = trainer.evaluate_test(X_test, y_test_labels)
     else:
         auprc_test = trainer.auprc_train
 

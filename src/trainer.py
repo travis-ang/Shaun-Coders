@@ -21,12 +21,13 @@ class Trainer:
         self.auprc_train = None
         self.auprc_test  = None
 
-    def train(self, X_train, y_train, sample_weights=None, cat_feature_indices=None):
+    def train(self, X_train, y_train, sample_weights=None, cat_feature_indices=None, init_model=None):
         self.model.fit(
             X_train,
             y_train,
             sample_weight=sample_weights,
             categorical_feature=cat_feature_indices if cat_feature_indices else "auto",
+            init_model=init_model,
         )
         self.auprc_train = average_precision_score(y_train, self.predict_proba(X_train))
         return self
