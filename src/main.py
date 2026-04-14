@@ -107,7 +107,7 @@ def run_pipeline(args, seed: int):
     # ── 2. Detection sample (no full combine) ──────────────────────────────────
     print("\n🔍 Detecting drift (V2: univariate + multivariate)...")
     t0 = time.time()
-    combined_detect = loader.detection_sample(n=200_000)
+    combined_detect = loader.detection_sample(n=300_000)
     detector = DriftDetector(alpha=0.05)
     drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(
         combined_detect, ignore_cols=DataLoader.DROP_COLS
