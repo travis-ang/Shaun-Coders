@@ -34,13 +34,12 @@ warnings.filterwarnings("ignore")
 PSEUDO_CFG = {
     "high_conf":         0.70,     
     "low_conf":          0.30,     
-    "pseudo_w":          2.0,      
+    "pseudo_w":          3.0,      
     "n_rounds":          20,       # Early stopping will catch it if it finishes early
     "max_pseudo":        300_000,  # Hard cap to prevent noise overload
     "max_pseudo_frac":   0.03,     # Only take the top 3% of the 10M rows
-    "train_sample":      200_000,  # Fast enough for 2 seeds in < 10 mins
+    "train_sample":      400_000,  # Doubled now that we're on 1 seed
 }
-
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -249,9 +248,9 @@ def run_pipeline(args, seed: int):
         else:
             X_base, y_base, w_base = X_train, y_train, train_weights
 
-        X_combined = np.concatenate([X_base] + X_pseudo_list)
-        y_combined = np.concatenate([y_base] + y_pseudo_list)
-        w_combined = np.concatenate([w_base] + w_pseudo_list)
+        X_combined = np.concatenate([X_base, *X_pseudo_list])
+        y_combined = np.concatenate([y_base, *y_pseudo_list])
+        w_combined = np.concatenate([w_base, *w_pseudo_list])
         trainer = Trainer(seed=seed)
         trainer.train(
             X_combined, y_combined,

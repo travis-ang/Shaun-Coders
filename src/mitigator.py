@@ -246,7 +246,7 @@ class DriftMitigator:
 
         X_train_all = train_df[num_cols].fillna(train_medians).values.astype(np.float32)
         X_train_sc  = scaler.transform(X_train_all)
-        BATCH_SIZE  = 100_000
+        BATCH_SIZE  = 500_000
         p_hat       = np.empty(len(X_train_sc), dtype=np.float32)
         for start in range(0, len(X_train_sc), BATCH_SIZE):
             end             = start + BATCH_SIZE
