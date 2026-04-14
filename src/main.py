@@ -32,10 +32,14 @@ warnings.filterwarnings("ignore")
 # ── Pseudo-labeling config ────────────────────────────────────────────────────
 
 PSEUDO_CFG = {
-    "high_conf": 0.70,
-    "low_conf":  0.30,
-    "pseudo_w":  5.0,
-    "n_rounds":  20,
+    "high_conf":         0.70,     # upper confidence threshold — rows above this get pseudo-labeled as churn
+    "low_conf":          0.30,     # lower confidence threshold — rows below this get pseudo-labeled as no-churn
+    "pseudo_w":          5.0,      # sample weight applied to pseudo-labeled rows during retraining
+    "n_rounds":          20,       # max pseudo-labeling rounds (early stopping may cut this short)
+    "max_pseudo":        500_000,  # hard cap on total pseudo rows (set None to use max_pseudo_frac only)
+    "max_pseudo_frac":   None,     # cap as fraction of test set size e.g. 0.2 = 20% (None = use max_pseudo)
+    "train_sample":      None,     # subsample X_train to N rows per round (None = use all)
+    "score_unscored_only": True,  # if True, skip scoring already-accumulated rows each round
 }
 
 
@@ -45,9 +49,6 @@ def parse_args():
     parser.add_argument("--test_data_filepath",  required=True)
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     return parser.parse_args()
-
-
-MAX_PSEUDO = 500_000
 
 
 def pseudo_label_round(trainer, X_test, cfg, round_i, exclude_mask=None, max_new=None):
@@ -173,10 +174,13 @@ def run_pipeline(args, seed: int):
                       cat_feature_indices=preprocessor.cat_feature_indices)
 
     # ── 8. Pseudo-labeling ─────────────────────────────────────────────────────
-    # Pre-allocate a buffer large enough for X_train + MAX_PSEUDO rows.
-    # X_train is copied into it once here — no further copies inside the loop.
-    print(f"\n🔁 Pseudo-labeling (up to {cfg['n_rounds']} rounds)...")
+    max_pseudo = (
+        min(cfg["max_pseudo"] or float("inf"), int(cfg["max_pseudo_frac"] * len(X_test)))
+        if cfg["max_pseudo_frac"] else cfg["max_pseudo"]
+    )
+    print(f"\n🔁 Pseudo-labeling (up to {cfg['n_rounds']} rounds, cap={max_pseudo:,})...")
     n_base = len(X_train)
+    rng    = np.random.default_rng(seed)
 
     accumulated_mask = np.zeros(len(X_test), dtype=bool)  # which test rows are in buffer
     n_pseudo_total   = 0
@@ -190,7 +194,13 @@ def run_pipeline(args, seed: int):
     _EARLY_STOP_PATIENCE = 2     # stop after this many consecutive non-improving rounds
 
     for round_i in range(1, cfg["n_rounds"] + 1):
-        probs_all = trainer.predict_proba(X_test)
+        # ── Score test rows ────────────────────────────────────────────────────
+        if cfg["score_unscored_only"] and n_pseudo_total > 0:
+            probs_all                    = np.zeros(len(X_test))
+            probs_all[accumulated_mask]  = trainer.predict_proba(X_test[accumulated_mask])
+            probs_all[~accumulated_mask] = trainer.predict_proba(X_test[~accumulated_mask])
+        else:
+            probs_all = trainer.predict_proba(X_test)
 
         # ── Refresh labels of already-accumulated rows ─────────────────────────
         if n_pseudo_total > 0:
@@ -215,7 +225,7 @@ def run_pipeline(args, seed: int):
                 print(f"   Refreshed: {n_pseudo_total} kept, {len(drop_acc)} dropped (no longer confident)")
 
         # ── Select new rows not yet accumulated ────────────────────────────────
-        max_new = MAX_PSEUDO - n_pseudo_total
+        max_new = max_pseudo - n_pseudo_total
         if max_new <= 0:
             print("   Buffer full — stopping early.")
             break
@@ -237,9 +247,19 @@ def run_pipeline(args, seed: int):
         n_pseudo_total += n
 
         print(f"   Accumulated total: {n_pseudo_total} pseudo rows")
-        X_combined = np.concatenate([X_train] + X_pseudo_list)
-        y_combined = np.concatenate([y_train] + y_pseudo_list)
-        w_combined = np.concatenate([train_weights] + w_pseudo_list)
+
+        # ── Subsample base training rows if configured ─────────────────────────
+        if cfg["train_sample"] and len(X_train) > cfg["train_sample"]:
+            idx    = rng.choice(len(X_train), size=cfg["train_sample"], replace=False)
+            X_base = X_train[idx]
+            y_base = y_train[idx]
+            w_base = train_weights[idx]
+        else:
+            X_base, y_base, w_base = X_train, y_train, train_weights
+
+        X_combined = np.concatenate([X_base] + X_pseudo_list)
+        y_combined = np.concatenate([y_base] + y_pseudo_list)
+        w_combined = np.concatenate([w_base] + w_pseudo_list)
         trainer = Trainer(seed=seed)
         trainer.train(
             X_combined, y_combined,
