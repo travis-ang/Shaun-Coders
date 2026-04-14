@@ -15,6 +15,8 @@ Usage:
 """
 
 import argparse
+import json
+import os
 import time
 import warnings
 
@@ -297,7 +299,40 @@ def run_pipeline(args, seed: int):
     print(f"⏱  Total runtime: {total_time:.1f}s")
     trainer.save("../model.joblib")
 
+    # ── Save report for dashboard ──────────────────────────────────────────────
+    _save_report(drift_report, temporal_report, mv_report,
+                 trainer.auprc_train, auprc_test, t_drift, t_mitigate)
+
     return test_ids, test_probs, trainer.auprc_train, auprc_test
+
+
+def _save_report(drift_report, temporal_report, mv_report,
+                 auprc_train, auprc_test, t_drift, t_mitigate):
+    """Serialise pipeline outputs to ../report.json for the dashboard."""
+
+    class _Enc(json.JSONEncoder):
+        def default(self, o):
+            if isinstance(o, np.integer): return int(o)
+            if isinstance(o, np.floating): return float(o)
+            if isinstance(o, np.bool_): return bool(o)
+            if isinstance(o, np.ndarray): return o.tolist()
+            return super().default(o)
+
+    report = {
+        "auprc_train":        float(auprc_train),
+        "auprc_test":         float(auprc_test),
+        "t_drift":            float(t_drift),
+        "t_mitigate":         float(t_mitigate),
+        "drift_report":       drift_report,
+        "temporal_report":    temporal_report,
+        "mv_report":          mv_report,
+    }
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "report.json")
+    with open(path, "w") as f:
+        json.dump(report, f, cls=_Enc, indent=2)
+    print(f"📊 Report saved to {path}")
 
 
 def main():

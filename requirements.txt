@@ -5,3 +5,6 @@ scikit-learn
 scipy
 joblib
 pyarrow
+streamlit
+plotly
+pyarrow
