@@ -68,9 +68,35 @@ Iterative self-training loop using high-confidence test predictions as additiona
 
 ---
 
+---
+
+## Dashboard
+
+An interactive Streamlit dashboard visualises the drift analysis and model performance. Run the pipeline first to generate `report.json`, then launch the dashboard:
+
+```bash
+pip install -r requirements.txt
+python ./src/main.py --train_data_filepath <path_to_train> --test_data_filepath <path_to_test>
+streamlit run dashboard.py
+```
+
+### Dashboard Tabs
+
+| Tab | Contents |
+|-----|----------|
+| **Feature Drift** | PSI bar chart per feature, severity breakdown pie chart, full drift summary table |
+| **Multivariate** | CBDT AUROC, H-divergence, top drift drivers, drift impact scores (PSI × feature importance) |
+| **Concept Drift** | Monthly AU-PRC timeline — detects P(Y\|X) instability across training months |
+| **Label & Volume** | Monthly churn rate and record count with drift flags |
+| **Feature Importance** | Normalised gain heatmap across months — highlights unstable features |
+
+---
+
 ## Project Structure
 
 ```
+├── dashboard.py         # Streamlit dashboard
+├── requirements.txt     # Python dependencies
 src/
 ├── main.py              # Pipeline entry point
 ├── data_loader.py       # Data loading and train/test splitting
