@@ -151,17 +151,16 @@ class BasePreprocessor:
 class Preprocessor(BasePreprocessor):
     def __init__(self):
         super().__init__()
-        self.cat_feature_indices = []
-        # 🔥 FIX 2: Initialize the Transformer
+        self.cat_feature_indices  = []
         self.quantile_transformer = QuantileTransformer(
-            output_distribution='normal', 
-            n_quantiles=100, 
+            output_distribution='normal',
+            n_quantiles=100,
             random_state=42
         )
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         print("[preprocessor] Running feature engineering...")
-        
+
         train_eng = self._add_features(train_df.copy(), fit=True)
         test_eng  = self._add_features(test_df.copy(), fit=False)
 
@@ -170,14 +169,13 @@ class Preprocessor(BasePreprocessor):
         # Get the standard processed data
         X_train_vals, y_train, X_test_vals = super().fit_transform(train_eng, test_eng)
 
-        # 🔥 FIX 3: Apply Quantile Transformation to Numerical Features
-        # We only transform non-categorical columns
+        # ── Quantile transformation ───────────────────────────────────────────
         num_indices = [i for i in range(X_train_vals.shape[1]) if i not in self.cat_feature_indices]
-        
         if num_indices:
+            num_idx = np.array(num_indices)
             print(f"[preprocessor] Quantile transforming {len(num_indices)} numeric features...")
-            X_train_vals[:, num_indices] = self.quantile_transformer.fit_transform(X_train_vals[:, num_indices])
-            X_test_vals[:, num_indices]  = self.quantile_transformer.transform(X_test_vals[:, num_indices])
+            X_train_vals[:, num_idx] = self.quantile_transformer.fit_transform(X_train_vals[:, num_idx])
+            X_test_vals[:, num_idx]  = self.quantile_transformer.transform(X_test_vals[:, num_idx])
 
         return X_train_vals, y_train, X_test_vals
 
