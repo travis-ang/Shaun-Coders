@@ -36,7 +36,7 @@ warnings.filterwarnings("ignore")
 PSEUDO_CFG = {
     "high_conf":         0.80,     # High threshold — only very confident predictions
     "low_conf":          0.20,     # Low threshold  — only very confident non-churners
-    "pseudo_w":          1.0,      # Equal weight to ground truth — avoids concept drift spiral
+    "pseudo_w":          3.0,      # 3x weight on pseudo labels — strong signal without overriding ground truth
     "n_rounds":          7,        # Conservative cap before hallucination phase begins
     "max_pseudo":        300_000,  # Hard cap (~3% of 10M hidden test rows)
     "max_pseudo_frac":   0.03,     # Scales with test size for hidden dataset
