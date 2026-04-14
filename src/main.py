@@ -299,35 +299,13 @@ def run_pipeline(args, seed: int):
 def main():
     args = parse_args()
     reporter = HackathonReporter()
-    
-    
-    seeds = [42, 1337]
-    all_probs = []
-    
-    print(f"\n🚀 SINGLE SEED TEST (Seed: {seeds[0]})")
-    
+
     t_start = time.time()
-    
-    for s in seeds:
-        print(f"\n" + "="*60)
-        print(f"👉 RUNNING PIPELINE FOR SEED: {s}")
-        print("="*60)
-        
-        # Run the full pipeline for this specific seed
-        test_ids, test_probs, _, _ = run_pipeline(args, seed=s)
-        all_probs.append(test_probs)
-        
-    print("\n" + "="*60)
-    print("🧠 TEST COMPLETE")
-    
-    # Calculate the mean (which will just be the single seed's result)
-    final_probs = np.mean(all_probs, axis=0)
-    
-    total_time = time.time() - t_start
-    print(f"⏱️ Total Runtime: {total_time:.1f}s")
-    
-    reporter.save_predictions(test_ids, final_probs, "prediction.csv")
-    print("\n🏆 Single seed output saved to prediction.csv\n")
+    test_ids, test_probs, _, _ = run_pipeline(args, seed=42)
+    print(f"⏱️ Total Runtime: {time.time() - t_start:.1f}s")
+
+    reporter.save_predictions(test_ids, test_probs, "prediction.csv")
+    print("\n🏆 Output saved to prediction.csv\n")
 
 if __name__ == "__main__":
     main()
