@@ -258,13 +258,11 @@ def run_pipeline(args, seed: int):
         X_combined = np.concatenate([X_base, *X_pseudo_list])
         y_combined = np.concatenate([y_base, *y_pseudo_list])
         w_combined = np.concatenate([w_base, *w_pseudo_list])
-        prev_model = trainer.model
         trainer = Trainer(seed=seed)
         trainer.train(
             X_combined, y_combined,
             sample_weights=w_combined,
             cat_feature_indices=preprocessor.cat_feature_indices,
-            init_model=prev_model,
         )
 
         # ── Early stopping: check AU-PRC improvement on test set ──────────────
