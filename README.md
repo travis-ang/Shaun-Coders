@@ -61,8 +61,8 @@ All component weights are combined, log-compressed, and normalised to mean = 1.
 ### 5. Pseudo-Labelling
 
 Iterative self-training loop using high-confidence test predictions as additional training signal.
-- High-confidence threshold: 0.70 (churn) / 0.30 (no churn)
-- Pseudo-sample weight: 5.0
+- High-confidence threshold: 0.80 (churn) / 0.20 (no churn)
+- Pseudo-sample weight: 3.0
 - Up to 20 rounds with early stopping (patience = 2, delta = 0.001)
 - Labels are refreshed each round; rows that fall below confidence thresholds are dropped
 
@@ -84,6 +84,7 @@ streamlit run dashboard.py
 
 | Tab | Contents |
 |-----|----------|
+| **Drift & Mitigation** | Per-feature drift detection and mitigation strategy table, global mitigation log |
 | **Feature Drift** | PSI bar chart per feature, severity breakdown pie chart, full drift summary table |
 | **Multivariate** | CBDT AUROC, H-divergence, top drift drivers, drift impact scores (PSI × feature importance) |
 | **Concept Drift** | Monthly AU-PRC timeline — detects P(Y\|X) instability across training months |
