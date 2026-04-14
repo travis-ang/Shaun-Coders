@@ -37,7 +37,7 @@ PSEUDO_CFG = {
     "high_conf":         0.80,     # High threshold — only very confident predictions
     "low_conf":          0.20,     # Low threshold  — only very confident non-churners
     "pseudo_w":          3.0,      # 3x weight on pseudo labels — strong signal without overriding ground truth
-    "n_rounds":          20,       # Early stopping will catch it if it finishes early
+    "n_rounds":          7,        # Conservative cap before hallucination phase begins
     "max_pseudo":        300_000,  # Hard cap (~3% of 10M hidden test rows)
     "max_pseudo_frac":   0.03,     # Scales with test size for hidden dataset
     "train_sample":      400_000,  # Subsample base train each round for speed at scale
