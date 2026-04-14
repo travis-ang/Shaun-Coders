@@ -36,9 +36,9 @@ PSEUDO_CFG = {
     "low_conf":          0.30,     # lower confidence threshold — rows below this get pseudo-labeled as no-churn
     "pseudo_w":          2.0,      # sample weight applied to pseudo-labeled rows during retraining
     "n_rounds":          20,       # max pseudo-labeling rounds (early stopping may cut this short)
-    "max_pseudo":        500_000,  # hard cap on total pseudo rows (set None to use max_pseudo_frac only)
-    "max_pseudo_frac":   None,     # cap as fraction of test set size e.g. 0.2 = 20% (None = use max_pseudo)
-    "train_sample":      None,     # subsample X_train to N rows per round (None = use all)
+    "max_pseudo":        300_000,  # hard cap on total pseudo rows (set None to use max_pseudo_frac only)
+    "max_pseudo_frac":   0.05,     # cap as fraction of test set size e.g. 0.2 = 20% (None = use max_pseudo)
+    "train_sample":      200_000,     # subsample X_train to N rows per round (None = use all)
     "score_unscored_only": True,  # if True, skip scoring already-accumulated rows each round
 }
 
