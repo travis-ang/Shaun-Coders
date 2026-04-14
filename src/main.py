@@ -34,13 +34,13 @@ warnings.filterwarnings("ignore")
 # ── Pseudo-labeling config ────────────────────────────────────────────────────
 
 PSEUDO_CFG = {
-    "high_conf":         0.70,     
-    "low_conf":          0.30,     
-    "pseudo_w":          3.0,      
-    "n_rounds":          20,       # Early stopping will catch it if it finishes early
-    "max_pseudo":        300_000,  # Hard cap to prevent noise overload
-    "max_pseudo_frac":   0.03,     # Only take the top 3% of the 10M rows
-    "train_sample":      400_000,  # Doubled now that we're on 1 seed
+    "high_conf":         0.80,     # High threshold — only very confident predictions
+    "low_conf":          0.20,     # Low threshold  — only very confident non-churners
+    "pseudo_w":          1.0,      # Equal weight to ground truth — avoids concept drift spiral
+    "n_rounds":          7,        # Conservative cap before hallucination phase begins
+    "max_pseudo":        300_000,  # Hard cap (~3% of 10M hidden test rows)
+    "max_pseudo_frac":   0.03,     # Scales with test size for hidden dataset
+    "train_sample":      400_000,  # Subsample base train each round for speed at scale
 }
 
 def parse_args():

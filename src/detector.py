@@ -657,7 +657,7 @@ class DriftDetector:
                 auprc = float("nan")
             return held_out, round(auprc, 4)
 
-        results     = Parallel(n_jobs=-1)(delayed(_evaluate_month)(m) for m in train_months[1:])
+        results     = Parallel(n_jobs=-1, prefer="threads")(delayed(_evaluate_month)(m) for m in train_months[1:])
         month_auprc = {self._idx_to_label.get(h, str(h)): a for h, a in results}
 
         valid = [v for v in month_auprc.values() if not np.isnan(v)]
@@ -741,7 +741,7 @@ class DriftDetector:
             except Exception:
                 return label, None
 
-        results = Parallel(n_jobs=-1)(delayed(_fit_month)(m) for m in train_months)
+        results = Parallel(n_jobs=-1, prefer="threads")(delayed(_fit_month)(m) for m in train_months)
         monthly_importances = {label: imp for label, imp in results if imp is not None}
 
         if not monthly_importances:
