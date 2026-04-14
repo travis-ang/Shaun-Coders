@@ -2,5 +2,19 @@ __pycache__/
 *.pyc
 *.DS_Store
 public_data/
-venv
-naisc-venv
+venv/
+naisc-venv/
+
+# Generated outputs
+report.json
+prediction.csv
+model.joblib
+
+# Streamlit
+.streamlit/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# OS
+Thumbs.db
