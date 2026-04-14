@@ -39,7 +39,6 @@ PSEUDO_CFG = {
     "max_pseudo":        300_000,  # hard cap on total pseudo rows (set None to use max_pseudo_frac only)
     "max_pseudo_frac":   0.05,     # cap as fraction of test set size e.g. 0.2 = 20% (None = use max_pseudo)
     "train_sample":      200_000,     # subsample X_train to N rows per round (None = use all)
-    "score_unscored_only": True,  # if True, skip scoring already-accumulated rows each round
 }
 
 
@@ -175,11 +174,10 @@ def run_pipeline(args, seed: int):
 
     # ── 8. Pseudo-labeling ─────────────────────────────────────────────────────
     max_pseudo = (
-        min(cfg["max_pseudo"] or float("inf"), int(cfg["max_pseudo_frac"] * len(X_test)))
+        max(cfg["max_pseudo"] or 0, int(cfg["max_pseudo_frac"] * len(X_test)))
         if cfg["max_pseudo_frac"] else cfg["max_pseudo"]
     )
     print(f"\n🔁 Pseudo-labeling (up to {cfg['n_rounds']} rounds, cap={max_pseudo:,})...")
-    n_base = len(X_train)
     rng    = np.random.default_rng(seed)
 
     accumulated_mask = np.zeros(len(X_test), dtype=bool)  # which test rows are in buffer
@@ -194,16 +192,10 @@ def run_pipeline(args, seed: int):
     _EARLY_STOP_PATIENCE = 2     # stop after this many consecutive non-improving rounds
 
     for round_i in range(1, cfg["n_rounds"] + 1):
-        # ── Score test rows ────────────────────────────────────────────────────
-        if cfg["score_unscored_only"] and n_pseudo_total > 0:
-            probs_all                    = np.zeros(len(X_test))
-            probs_all[accumulated_mask]  = trainer.predict_proba(X_test[accumulated_mask])
-            probs_all[~accumulated_mask] = trainer.predict_proba(X_test[~accumulated_mask])
-        else:
-            probs_all = trainer.predict_proba(X_test)
-
         # ── Refresh labels of already-accumulated rows ─────────────────────────
         if n_pseudo_total > 0:
+            probs_all                   = np.zeros(len(X_test))
+            probs_all[accumulated_mask] = trainer.predict_proba(X_test[accumulated_mask])
             acc_indices = np.where(accumulated_mask)[0]
             acc_probs   = probs_all[acc_indices]
             still_conf  = (acc_probs > cfg["high_conf"]) | (acc_probs < cfg["low_conf"])
