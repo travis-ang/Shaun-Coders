@@ -7,6 +7,20 @@ class BasePreprocessor:
     ID_COL    = "CustomerID"
     DROP_COLS = ["CustomerID", "ChurnStatus", "Month", "__is_test__"]
 
+    @staticmethod
+    def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+        """Strip whitespace and remove spaces/underscores from column names so
+        that substring-based find() lookups work regardless of input formatting
+        (e.g. 'Monthly Charge', 'monthly_charge', 'MonthlyCharge' all become
+        'MonthlyCharge'-compatible after lowercasing)."""
+        df = df.copy()
+        df.columns = [
+            c.strip().replace(" ", "").replace("_", "") if not c.startswith("__") and not c.startswith("fe_")
+            else c
+            for c in df.columns
+        ]
+        return df
+
     def __init__(self):
         self.encoders            = {}
         self.fill_values         = {}
@@ -15,6 +29,9 @@ class BasePreprocessor:
         self.cat_feature_indices = []
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
+        train_df = self._normalize_columns(train_df)
+        test_df  = self._normalize_columns(test_df)
+
         self.feature_cols = [c for c in train_df.columns if c not in self.DROP_COLS]
 
         X_train = train_df[self.feature_cols]
@@ -154,12 +171,15 @@ class Preprocessor(BasePreprocessor):
         self.cat_feature_indices  = []
         self.quantile_transformer = QuantileTransformer(
             output_distribution='normal',
-            n_quantiles=100,
+            n_quantiles=1000,
             random_state=42
         )
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         print("[preprocessor] Running feature engineering...")
+
+        train_df = self._normalize_columns(train_df)
+        test_df  = self._normalize_columns(test_df)
 
         train_eng = self._add_features(train_df.copy(), fit=True)
         test_eng  = self._add_features(test_df.copy(), fit=False)
