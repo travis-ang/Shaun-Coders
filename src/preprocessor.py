@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import QuantileTransformer # Added import
+from sklearn.preprocessing import QuantileTransformer
 
 class BasePreprocessor:
     TARGET    = "ChurnStatus"
@@ -37,8 +37,6 @@ class BasePreprocessor:
         X_train = train_df[self.feature_cols]
         X_test  = test_df[[c for c in self.feature_cols if c in test_df.columns]]
 
-        # 🔥 FIX 1: Map "yes"/"no" strings to 1/0 integers
-        # If it's already 0s and 1s, we just ensure it's an integer array
         y_train = train_df[self.TARGET].astype(int).values
 
         X_train = self._impute(X_train, fit=True)

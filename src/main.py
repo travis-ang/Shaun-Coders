@@ -7,7 +7,7 @@ Pipeline:
   3. Mitigate drift (CBDT density-ratio + proximity + temporal reweighting)
   4. Preprocess     (fit on train, transform both)
   5. Train LightGBM with drift-corrected sample weights
-  6. Iterative pseudo-labeling with early stopping (HIGH=0.70, LOW=0.30, weight=5.0, 20 rounds)
+  6. Iterative pseudo-labeling with early stopping (HIGH=0.80, LOW=0.20, weight=3.0, 20 rounds)
   7. Evaluate + save outputs
 
 Usage:
