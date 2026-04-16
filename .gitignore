@@ -7,8 +7,6 @@ naisc-venv/
 
 # Generated outputs
 report.json
-prediction.csv
-model.joblib
 
 # Streamlit
 .streamlit/

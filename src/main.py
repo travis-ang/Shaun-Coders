@@ -301,7 +301,8 @@ def run_pipeline(args, seed: int):
     reporter.print_final_hackathon_summary(drift_report, t_drift + t_mitigate, trainer.auprc_train, auprc_test,
                                            mv_report=mv_report, mitigation_log=mitigator.mitigation_log)
     print(f"⏱  Total runtime: {total_time:.1f}s")
-    trainer.save("../model.joblib")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    trainer.save(os.path.join(root, "model.joblib"))
 
     # ── Save report for dashboard ──────────────────────────────────────────────
     _save_report(drift_report, temporal_report, mv_report,
@@ -448,7 +449,8 @@ def main():
     test_ids, test_probs, _, _ = run_pipeline(args, seed=42)
     print(f"⏱️ Total Runtime: {time.time() - t_start:.1f}s")
 
-    reporter.save_predictions(test_ids, test_probs, "prediction.csv")
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    reporter.save_predictions(test_ids, test_probs, os.path.join(_root, "prediction.csv"))
     print("\n🏆 Output saved to prediction.csv\n")
 
 if __name__ == "__main__":
