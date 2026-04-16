@@ -148,6 +148,9 @@ def run_pipeline(args, seed: int):
     X_train, y_train, X_test = preprocessor.fit_transform(train_corrected, test_corrected)
     t_preprocess     = time.time() - t0
 
+    # Capture dataset stats before freeing DataFrames
+    _data_stats = _build_data_stats(loader)
+
     # Free DataFrames — only numpy arrays needed from here on
     y_test_labels = (
         test_corrected[DataLoader.TARGET].values.astype(int)
@@ -303,14 +306,100 @@ def run_pipeline(args, seed: int):
     # ── Save report for dashboard ──────────────────────────────────────────────
     _save_report(drift_report, temporal_report, mv_report,
                  trainer.auprc_train, auprc_test, t_drift, t_mitigate,
-                 mitigation_log=mitigator.mitigation_log)
+                 mitigation_log=mitigator.mitigation_log,
+                 data_stats=_data_stats,
+                 preprocessor=preprocessor,
+                 t_preprocess=t_preprocess)
 
     return test_ids, test_probs, trainer.auprc_train, auprc_test
 
 
+def _build_data_stats(loader) -> dict:
+    """Build dataset statistics for the dashboard Data tab."""
+    import pandas as pd
+    train = loader.train_df
+    test  = loader.test_df
+
+    drop = set(DataLoader.DROP_COLS)
+    feat_cols  = [c for c in train.columns if c not in drop]
+    num_cols   = train[feat_cols].select_dtypes(include="number").columns.tolist()
+    cat_cols   = train[feat_cols].select_dtypes(exclude="number").columns.tolist()
+
+    month_col  = "Month" if "Month" in train.columns else None
+    months_ord = []
+    month_churn = {}
+    month_count = {}
+    if month_col:
+        # ChurnStatus is already binarised to 0/1 by DataLoader._binarise_target
+        churn_s = train[DataLoader.TARGET].astype(float)
+        temp = train[[month_col]].copy()
+        temp["_c"] = churn_s
+        months_ord  = sorted(train[month_col].unique().tolist())
+        month_churn = temp.groupby(month_col)["_c"].mean().round(4).to_dict()
+        month_count = temp.groupby(month_col).size().to_dict()
+
+    col_stats = {}
+    for c in num_cols:
+        col_stats[c] = {
+            "mean":    round(float(train[c].mean()), 2),
+            "std":     round(float(train[c].std()),  2),
+            "min":     round(float(train[c].min()),  2),
+            "max":     round(float(train[c].max()),  2),
+            "missing": int(train[c].isnull().sum()),
+        }
+
+    cardinality = {c: int(train[c].nunique()) for c in cat_cols}
+
+    churn_rate = float(train[DataLoader.TARGET].astype(float).mean())
+
+    return {
+        "n_train":          int(len(train)),
+        "n_test":           int(len(test)),
+        "n_features":       len(feat_cols),
+        "churn_rate":       round(churn_rate, 4),
+        "n_numeric":        len(num_cols),
+        "n_categorical":    len(cat_cols),
+        "n_missing_train":  int(train.isnull().sum().sum()),
+        "n_missing_test":   int(test.isnull().sum().sum()),
+        "months":           months_ord,
+        "month_churn_rate": month_churn,
+        "month_count":      month_count,
+        "col_stats":        col_stats,
+        "missing_per_col":  {k: int(v) for k, v in train.isnull().sum().items() if v > 0},
+        "missing_test_per_col": {k: int(v) for k, v in test.isnull().sum().items() if v > 0},
+        "cardinality":      cardinality,
+        "numeric_features": num_cols,
+        "categorical_features": cat_cols,
+    }
+
+
+def _build_preprocessing_stats(preprocessor, t_preprocess: float) -> dict:
+    """Build preprocessing stats for the dashboard Preprocessing tab."""
+    eng_feats = [c for c in (preprocessor.feature_cols or []) if c.startswith("fe_")
+                 or c in {"TenureGroup", "LocationCityFreq"}]
+    return {
+        "n_features_raw":               len(preprocessor.feature_cols) if preprocessor.feature_cols else 0,
+        "n_cat_features":               len(preprocessor.cat_feature_indices),
+        "t_preprocess":                 round(float(t_preprocess), 2),
+        "engineered_features":          eng_feats,
+        "encoding":                     "ordinal (cat.codes) — LightGBM native support",
+        "scaling":                      "QuantileTransformer (output=normal, n_quantiles=1000)",
+        "imputation": {
+            "numeric":      "median",
+            "categorical":  "mode",
+            "special_fills": {
+                "Offer":           "No Offer",
+                "InternetType":    "No Internet",
+                "ConnectivityType": "No Connection",
+            },
+        },
+    }
+
+
 def _save_report(drift_report, temporal_report, mv_report,
                  auprc_train, auprc_test, t_drift, t_mitigate,
-                 mitigation_log=None):
+                 mitigation_log=None, data_stats=None, preprocessor=None,
+                 t_preprocess=0.0):
     """Serialise pipeline outputs to ../report.json for the dashboard."""
 
     class _Enc(json.JSONEncoder):
@@ -330,6 +419,9 @@ def _save_report(drift_report, temporal_report, mv_report,
         "temporal_report":    temporal_report,
         "mv_report":          mv_report,
         "mitigation_log":     mitigation_log or {},
+        "data_stats":         data_stats or {},
+        "preprocessing_stats": _build_preprocessing_stats(preprocessor, t_preprocess)
+                                if preprocessor is not None else {},
     }
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -337,6 +429,7 @@ def _save_report(drift_report, temporal_report, mv_report,
     with open(path, "w") as f:
         json.dump(report, f, cls=_Enc, indent=2)
     print(f"📊 Report saved to {path}")
+    print("   👉 Run: streamlit run dashboard.py  to view the dashboard")
 
 
 def main():

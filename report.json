@@ -1,8 +1,8 @@
 {
   "auprc_train": 0.9381689921411376,
   "auprc_test": 0.9075688348422832,
-  "t_drift": 16.875343799591064,
-  "t_mitigate": 0.8168609142303467,
+  "t_drift": 14.367639303207397,
+  "t_mitigate": 0.8080792427062988,
   "drift_report": {
     "UserGender": {
       "type": "categorical (TVD)",
@@ -6300,26 +6300,437 @@
     }
   },
   "mitigation_log": {
-    "ReferredaFriend": "reweighted by test/train frequency ratio",
     "UserGender": "reweighted by test/train frequency ratio",
+    "PrioritySupport": "reweighted by test/train frequency ratio",
+    "Contract": "reweighted by test/train frequency ratio",
+    "NumberofReferrals": "proximity reweighting",
+    "TotalLongDistanceCharges": "proximity reweighting",
+    "Married": "reweighted by test/train frequency ratio",
+    "LocationCity": "reweighted by test/train frequency ratio",
+    "AdditionalLines": "reweighted by test/train frequency ratio",
+    "AvgMonthlyLongDistanceCharges": "proximity reweighting",
+    "TransactionMode": "reweighted by test/train frequency ratio",
+    "TotalCharges": "proximity reweighting",
+    "ReferredaFriend": "reweighted by test/train frequency ratio",
+    "InternetType": "reweighted by test/train frequency ratio",
     "Offer": "reweighted by test/train frequency ratio",
     "DigitalInvoicing": "reweighted by test/train frequency ratio",
-    "AvgMonthlyLongDistanceCharges": "proximity reweighting",
-    "LocationCity": "reweighted by test/train frequency ratio",
-    "Married": "reweighted by test/train frequency ratio",
-    "Contract": "reweighted by test/train frequency ratio",
     "MonthlyCharge": "proximity reweighting",
-    "TotalLongDistanceCharges": "proximity reweighting",
-    "TotalCharges": "proximity reweighting",
-    "InternetType": "reweighted by test/train frequency ratio",
-    "NumberofReferrals": "proximity reweighting",
-    "PrioritySupport": "reweighted by test/train frequency ratio",
-    "TransactionMode": "reweighted by test/train frequency ratio",
-    "AdditionalLines": "reweighted by test/train frequency ratio",
     "__temporal_similarity__": "applied exp(-3*avg_psi) similarity weights from ['25-Jan', '25-Feb', '25-Mar', '25-Apr', '25-May', '25-Jun', '25-Jul', '25-Aug', '25-Sep', '25-Oct']",
     "__cbdt_density_ratio__": "CBDT density-ratio weights: range [0.811, 4.091]",
     "__mv_drift_robust_features__": "Added 13 drift-robust features (5 z-scores, 8 ratios) for CBDT drivers: ['AvgMonthlyLongDistanceCharges', 'NumberofReferrals', 'MonthlyCharge', 'TotalRevenue', 'TotalLongDistanceCharges']",
     "__concept_continuous_weight__": "Continuous concept weights by AUPRC/avg (avg=0.8274), range [0.983, 1.019]",
     "__missing_indicators__": "Added 2 is_null indicators for drifting-null features: ['PrioritySupport', 'DigitalInvoicing']"
+  },
+  "data_stats": {
+    "n_train": 70430,
+    "n_test": 14086,
+    "n_features": 56,
+    "churn_rate": 0.2879,
+    "n_numeric": 33,
+    "n_categorical": 23,
+    "n_missing_train": 89795,
+    "n_missing_test": 17215,
+    "months": [
+      "25-Apr",
+      "25-Aug",
+      "25-Feb",
+      "25-Jan",
+      "25-Jul",
+      "25-Jun",
+      "25-Mar",
+      "25-May",
+      "25-Oct",
+      "25-Sep"
+    ],
+    "month_churn_rate": {
+      "25-Apr": 0.2862,
+      "25-Aug": 0.2852,
+      "25-Feb": 0.2899,
+      "25-Jan": 0.2879,
+      "25-Jul": 0.2887,
+      "25-Jun": 0.286,
+      "25-Mar": 0.2888,
+      "25-May": 0.287,
+      "25-Oct": 0.2918,
+      "25-Sep": 0.2872
+    },
+    "month_count": {
+      "25-Apr": 7043,
+      "25-Aug": 7043,
+      "25-Feb": 7043,
+      "25-Jan": 7043,
+      "25-Jul": 7043,
+      "25-Jun": 7043,
+      "25-Mar": 7043,
+      "25-May": 7043,
+      "25-Oct": 7043,
+      "25-Sep": 7043
+    },
+    "col_stats": {
+      "UserAge": {
+        "mean": 46.06,
+        "std": 14.0,
+        "min": 19.0,
+        "max": 80.0,
+        "missing": 0
+      },
+      "NumberofDependents": {
+        "mean": 0.3,
+        "std": 0.68,
+        "min": 0.0,
+        "max": 9.0,
+        "missing": 0
+      },
+      "AreaCode": {
+        "mean": 93490.05,
+        "std": 1810.05,
+        "min": 90001.0,
+        "max": 96150.0,
+        "missing": 0
+      },
+      "Latitude": {
+        "mean": 36.17,
+        "std": 2.42,
+        "min": 32.56,
+        "max": 41.96,
+        "missing": 0
+      },
+      "Longitude": {
+        "mean": -119.73,
+        "std": 2.1,
+        "min": -124.3,
+        "max": -114.19,
+        "missing": 0
+      },
+      "Population": {
+        "mean": 22071.59,
+        "std": 21174.36,
+        "min": 11.0,
+        "max": 105285.0,
+        "missing": 0
+      },
+      "NumberofReferrals": {
+        "mean": 1.65,
+        "std": 2.46,
+        "min": 0.0,
+        "max": 11.0,
+        "missing": 0
+      },
+      "TenureinMonths": {
+        "mean": 31.46,
+        "std": 23.81,
+        "min": 1.0,
+        "max": 72.0,
+        "missing": 0
+      },
+      "AvgMonthlyLongDistanceCharges": {
+        "mean": 26.35,
+        "std": 16.86,
+        "min": 0.0,
+        "max": 74.97,
+        "missing": 0
+      },
+      "DataUsageAvg": {
+        "mean": 20.28,
+        "std": 17.49,
+        "min": 0.0,
+        "max": 85.0,
+        "missing": 0
+      },
+      "MonthlyCharge": {
+        "mean": 69.04,
+        "std": 30.37,
+        "min": 18.4,
+        "max": 142.34,
+        "missing": 0
+      },
+      "TotalCharges": {
+        "mean": 2323.72,
+        "std": 2317.79,
+        "min": 18.85,
+        "max": 9537.11,
+        "missing": 0
+      },
+      "TotalRefunds": {
+        "mean": 1.97,
+        "std": 6.64,
+        "min": 0.0,
+        "max": 49.79,
+        "missing": 0
+      },
+      "TotalExtraDataCharges": {
+        "mean": 6.66,
+        "std": 20.73,
+        "min": 0.0,
+        "max": 150.0,
+        "missing": 0
+      },
+      "TotalLongDistanceCharges": {
+        "mean": 844.25,
+        "std": 962.24,
+        "min": 0.0,
+        "max": 5340.23,
+        "missing": 0
+      },
+      "TotalRevenue": {
+        "mean": 2990.89,
+        "std": 2838.98,
+        "min": 21.36,
+        "max": 11979.34,
+        "missing": 0
+      },
+      "CustomerLifetimeValue": {
+        "mean": 4402.73,
+        "std": 1125.02,
+        "min": 2003.0,
+        "max": 6500.0,
+        "missing": 0
+      },
+      "month_idx": {
+        "mean": 24305.5,
+        "std": 2.87,
+        "min": 24301.0,
+        "max": 24310.0,
+        "missing": 0
+      },
+      "fe_mv_z_AvgMonthlyLongDistanceCha": {
+        "mean": -0.0,
+        "std": 1.0,
+        "min": -1.71,
+        "max": 2.01,
+        "missing": 0
+      },
+      "fe_mv_z_NumberofReferrals": {
+        "mean": 0.0,
+        "std": 1.0,
+        "min": -0.68,
+        "max": 3.78,
+        "missing": 0
+      },
+      "fe_mv_z_MonthlyCharge": {
+        "mean": -0.0,
+        "std": 1.0,
+        "min": -1.73,
+        "max": 2.05,
+        "missing": 0
+      },
+      "fe_mv_z_TotalRevenue": {
+        "mean": -0.0,
+        "std": 1.0,
+        "min": -1.06,
+        "max": 3.16,
+        "missing": 0
+      },
+      "fe_mv_z_TotalLongDistanceCharges": {
+        "mean": -0.0,
+        "std": 1.0,
+        "min": -0.93,
+        "max": 3.54,
+        "missing": 0
+      },
+      "fe_mv_r_AvgMonthlyLongDist_TotalRefunds": {
+        "mean": 42.76,
+        "std": 16.98,
+        "min": 0.0,
+        "max": 50.0,
+        "missing": 0
+      },
+      "fe_mv_r_AvgMonthlyLongDist_CustomerLife": {
+        "mean": 0.01,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.04,
+        "missing": 0
+      },
+      "fe_mv_r_NumberofReferrals_TotalRefunds": {
+        "mean": 19.12,
+        "std": 24.24,
+        "min": 0.0,
+        "max": 50.0,
+        "missing": 0
+      },
+      "fe_mv_r_NumberofReferrals_CustomerLife": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "missing": 0
+      },
+      "fe_mv_r_MonthlyCharge_TotalRefunds": {
+        "mean": 44.94,
+        "std": 13.89,
+        "min": 0.43,
+        "max": 50.0,
+        "missing": 0
+      },
+      "fe_mv_r_MonthlyCharge_CustomerLife": {
+        "mean": 0.02,
+        "std": 0.01,
+        "min": 0.0,
+        "max": 0.06,
+        "missing": 0
+      },
+      "fe_mv_r_TotalRevenue_TotalRefunds": {
+        "mean": 49.59,
+        "std": 3.4,
+        "min": 4.37,
+        "max": 50.0,
+        "missing": 0
+      },
+      "fe_mv_r_TotalRevenue_CustomerLife": {
+        "mean": 0.66,
+        "std": 0.58,
+        "min": 0.0,
+        "max": 2.89,
+        "missing": 0
+      },
+      "fe_mv_isnull_PrioritySupport": {
+        "mean": 0.18,
+        "std": 0.38,
+        "min": 0.0,
+        "max": 1.0,
+        "missing": 0
+      },
+      "fe_mv_isnull_DigitalInvoicing": {
+        "mean": 0.17,
+        "std": 0.38,
+        "min": 0.0,
+        "max": 1.0,
+        "missing": 0
+      }
+    },
+    "missing_per_col": {
+      "Offer": 48221,
+      "InternetType": 17018,
+      "PrioritySupport": 12383,
+      "DigitalInvoicing": 12173
+    },
+    "missing_test_per_col": {
+      "Offer": 9698,
+      "InternetType": 3394,
+      "PrioritySupport": 4123
+    },
+    "cardinality": {
+      "UserGender": 2,
+      "YoungAdultFlag": 2,
+      "RetireeStatus": 2,
+      "Married": 2,
+      "Dependents": 2,
+      "LocationCity": 1109,
+      "ReferredaFriend": 2,
+      "Offer": 5,
+      "VoiceService": 2,
+      "AdditionalLines": 2,
+      "ConnectivityType": 2,
+      "InternetType": 3,
+      "CyberSecuritySvc": 2,
+      "CloudStorageSvc": 2,
+      "HardwareInsurance": 2,
+      "PrioritySupport": 2,
+      "VideoSvc_A": 2,
+      "VideoSvc_B": 2,
+      "AudioSvc": 2,
+      "UnlimitedData": 2,
+      "Contract": 3,
+      "DigitalInvoicing": 2,
+      "TransactionMode": 3
+    },
+    "numeric_features": [
+      "UserAge",
+      "NumberofDependents",
+      "AreaCode",
+      "Latitude",
+      "Longitude",
+      "Population",
+      "NumberofReferrals",
+      "TenureinMonths",
+      "AvgMonthlyLongDistanceCharges",
+      "DataUsageAvg",
+      "MonthlyCharge",
+      "TotalCharges",
+      "TotalRefunds",
+      "TotalExtraDataCharges",
+      "TotalLongDistanceCharges",
+      "TotalRevenue",
+      "CustomerLifetimeValue",
+      "month_idx",
+      "fe_mv_z_AvgMonthlyLongDistanceCha",
+      "fe_mv_z_NumberofReferrals",
+      "fe_mv_z_MonthlyCharge",
+      "fe_mv_z_TotalRevenue",
+      "fe_mv_z_TotalLongDistanceCharges",
+      "fe_mv_r_AvgMonthlyLongDist_TotalRefunds",
+      "fe_mv_r_AvgMonthlyLongDist_CustomerLife",
+      "fe_mv_r_NumberofReferrals_TotalRefunds",
+      "fe_mv_r_NumberofReferrals_CustomerLife",
+      "fe_mv_r_MonthlyCharge_TotalRefunds",
+      "fe_mv_r_MonthlyCharge_CustomerLife",
+      "fe_mv_r_TotalRevenue_TotalRefunds",
+      "fe_mv_r_TotalRevenue_CustomerLife",
+      "fe_mv_isnull_PrioritySupport",
+      "fe_mv_isnull_DigitalInvoicing"
+    ],
+    "categorical_features": [
+      "UserGender",
+      "YoungAdultFlag",
+      "RetireeStatus",
+      "Married",
+      "Dependents",
+      "LocationCity",
+      "ReferredaFriend",
+      "Offer",
+      "VoiceService",
+      "AdditionalLines",
+      "ConnectivityType",
+      "InternetType",
+      "CyberSecuritySvc",
+      "CloudStorageSvc",
+      "HardwareInsurance",
+      "PrioritySupport",
+      "VideoSvc_A",
+      "VideoSvc_B",
+      "AudioSvc",
+      "UnlimitedData",
+      "Contract",
+      "DigitalInvoicing",
+      "TransactionMode"
+    ]
+  },
+  "preprocessing_stats": {
+    "n_features_raw": 58,
+    "n_cat_features": 22,
+    "t_preprocess": 1.31,
+    "engineered_features": [
+      "fe_mv_z_AvgMonthlyLongDistanceCha",
+      "fe_mv_z_NumberofReferrals",
+      "fe_mv_z_MonthlyCharge",
+      "fe_mv_z_TotalRevenue",
+      "fe_mv_z_TotalLongDistanceCharges",
+      "fe_mv_r_AvgMonthlyLongDist_TotalRefunds",
+      "fe_mv_r_AvgMonthlyLongDist_CustomerLife",
+      "fe_mv_r_NumberofReferrals_TotalRefunds",
+      "fe_mv_r_NumberofReferrals_CustomerLife",
+      "fe_mv_r_MonthlyCharge_TotalRefunds",
+      "fe_mv_r_MonthlyCharge_CustomerLife",
+      "fe_mv_r_TotalRevenue_TotalRefunds",
+      "fe_mv_r_TotalRevenue_CustomerLife",
+      "fe_mv_isnull_PrioritySupport",
+      "fe_mv_isnull_DigitalInvoicing",
+      "TenureGroup",
+      "fe_referral_interaction",
+      "LocationCityFreq"
+    ],
+    "encoding": "ordinal (cat.codes) \u2014 LightGBM native support",
+    "scaling": "QuantileTransformer (output=normal, n_quantiles=1000)",
+    "imputation": {
+      "numeric": "median",
+      "categorical": "mode",
+      "special_fills": {
+        "Offer": "No Offer",
+        "InternetType": "No Internet",
+        "ConnectivityType": "No Connection"
+      }
+    }
   }
 }
