@@ -1,8 +1,8 @@
 {
   "auprc_train": 0.9381689921411376,
   "auprc_test": 0.9075688348422832,
-  "t_drift": 14.367639303207397,
-  "t_mitigate": 0.8080792427062988,
+  "t_drift": 20.510292053222656,
+  "t_mitigate": 0.88832688331604,
   "drift_report": {
     "UserGender": {
       "type": "categorical (TVD)",
@@ -6300,22 +6300,22 @@
     }
   },
   "mitigation_log": {
-    "UserGender": "reweighted by test/train frequency ratio",
-    "PrioritySupport": "reweighted by test/train frequency ratio",
-    "Contract": "reweighted by test/train frequency ratio",
-    "NumberofReferrals": "proximity reweighting",
-    "TotalLongDistanceCharges": "proximity reweighting",
-    "Married": "reweighted by test/train frequency ratio",
-    "LocationCity": "reweighted by test/train frequency ratio",
-    "AdditionalLines": "reweighted by test/train frequency ratio",
-    "AvgMonthlyLongDistanceCharges": "proximity reweighting",
     "TransactionMode": "reweighted by test/train frequency ratio",
+    "LocationCity": "reweighted by test/train frequency ratio",
+    "PrioritySupport": "reweighted by test/train frequency ratio",
     "TotalCharges": "proximity reweighting",
-    "ReferredaFriend": "reweighted by test/train frequency ratio",
+    "AvgMonthlyLongDistanceCharges": "proximity reweighting",
+    "NumberofReferrals": "proximity reweighting",
     "InternetType": "reweighted by test/train frequency ratio",
-    "Offer": "reweighted by test/train frequency ratio",
-    "DigitalInvoicing": "reweighted by test/train frequency ratio",
+    "AdditionalLines": "reweighted by test/train frequency ratio",
+    "TotalLongDistanceCharges": "proximity reweighting",
+    "UserGender": "reweighted by test/train frequency ratio",
+    "ReferredaFriend": "reweighted by test/train frequency ratio",
     "MonthlyCharge": "proximity reweighting",
+    "Offer": "reweighted by test/train frequency ratio",
+    "Married": "reweighted by test/train frequency ratio",
+    "Contract": "reweighted by test/train frequency ratio",
+    "DigitalInvoicing": "reweighted by test/train frequency ratio",
     "__temporal_similarity__": "applied exp(-3*avg_psi) similarity weights from ['25-Jan', '25-Feb', '25-Mar', '25-Apr', '25-May', '25-Jun', '25-Jul', '25-Aug', '25-Sep', '25-Oct']",
     "__cbdt_density_ratio__": "CBDT density-ratio weights: range [0.811, 4.091]",
     "__mv_drift_robust_features__": "Added 13 drift-robust features (5 z-scores, 8 ratios) for CBDT drivers: ['AvgMonthlyLongDistanceCharges', 'NumberofReferrals', 'MonthlyCharge', 'TotalRevenue', 'TotalLongDistanceCharges']",
@@ -6332,16 +6332,16 @@
     "n_missing_train": 89795,
     "n_missing_test": 17215,
     "months": [
-      "25-Apr",
-      "25-Aug",
-      "25-Feb",
       "25-Jan",
-      "25-Jul",
-      "25-Jun",
+      "25-Feb",
       "25-Mar",
+      "25-Apr",
       "25-May",
-      "25-Oct",
-      "25-Sep"
+      "25-Jun",
+      "25-Jul",
+      "25-Aug",
+      "25-Sep",
+      "25-Oct"
     ],
     "month_churn_rate": {
       "25-Apr": 0.2862,
@@ -6698,9 +6698,12 @@
     ]
   },
   "preprocessing_stats": {
-    "n_features_raw": 58,
+    "n_features_raw": 56,
+    "n_features_after_engineering": 58,
+    "n_features_final": 76,
     "n_cat_features": 22,
-    "t_preprocess": 1.31,
+    "n_numeric_quantile_transformed": 56,
+    "t_preprocess": 1.51,
     "engineered_features": [
       "fe_mv_z_AvgMonthlyLongDistanceCha",
       "fe_mv_z_NumberofReferrals",
@@ -6720,6 +6723,9 @@
       "TenureGroup",
       "fe_referral_interaction",
       "LocationCityFreq"
+    ],
+    "dropped_at_ingestion": [
+      "VoiceService"
     ],
     "encoding": "ordinal (cat.codes) \u2014 LightGBM native support",
     "scaling": "QuantileTransformer (output=normal, n_quantiles=1000)",

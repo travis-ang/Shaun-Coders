@@ -117,7 +117,7 @@ with tab_data:
             fig.update_layout(title="Monthly Churn Rate", xaxis_title="Month",
                               yaxis_title="Churn Rate", yaxis_tickformat=".1%",
                               height=350, margin=dict(t=50))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
     with col_r:
         # Feature type breakdown
@@ -128,7 +128,7 @@ with tab_data:
             marker_colors=["#457b9d", "#e9c46a"],
         )])
         fig_type.update_layout(title="Feature Types", height=350, margin=dict(t=50))
-        st.plotly_chart(fig_type, use_container_width=True)
+        st.plotly_chart(fig_type, width="stretch")
 
     st.divider()
     col_l2, col_r2 = st.columns(2)
@@ -150,7 +150,7 @@ with tab_data:
             )
             fig_miss.update_traces(texttemplate="%{text}%", textposition="outside")
             fig_miss.update_layout(yaxis={"autorange": "reversed"}, coloraxis_showscale=False)
-            st.plotly_chart(fig_miss, use_container_width=True)
+            st.plotly_chart(fig_miss, width="stretch")
         else:
             st.success("No missing values in training data.")
 
@@ -169,7 +169,7 @@ with tab_data:
                     "Max":     s["max"],
                     "Missing": s["missing"],
                 })
-            st.dataframe(pd.DataFrame(stat_rows), use_container_width=True, height=400)
+            st.dataframe(pd.DataFrame(stat_rows), width="stretch", height=400)
 
     # Cardinality table
     cardinality = data_stats.get("cardinality", {})
@@ -186,7 +186,101 @@ with tab_data:
             height=max(300, len(df_card) * 36),
         )
         fig_card.update_layout(yaxis={"autorange": "reversed"}, coloraxis_showscale=False)
-        st.plotly_chart(fig_card, use_container_width=True)
+        st.plotly_chart(fig_card, width="stretch")
+
+    # ── Train vs Test Comparison ───────────────────────────────────────────────
+    st.divider()
+    st.subheader("Train vs Test Comparison")
+
+    cmp_l, cmp_r = st.columns(2)
+
+    # Row count comparison
+    with cmp_l:
+        fig_size = go.Figure(go.Bar(
+            x=["Train", "Test"],
+            y=[n_train, n_test],
+            marker_color=["#457b9d", "#e9c46a"],
+            text=[f"{n_train:,}", f"{n_test:,}"],
+            textposition="outside",
+        ))
+        fig_size.update_layout(
+            title="Row Count: Train vs Test",
+            yaxis_title="Rows",
+            height=320, margin=dict(t=50),
+        )
+        st.plotly_chart(fig_size, width="stretch")
+
+    # Missing value rate comparison (train vs test)
+    with cmp_r:
+        missing_train = data_stats.get("missing_per_col", {})
+        missing_test  = data_stats.get("missing_test_per_col", {})
+        all_miss_cols = sorted(set(missing_train) | set(missing_test))
+        if all_miss_cols:
+            df_miss_cmp = pd.DataFrame({
+                "Feature":       all_miss_cols,
+                "Train Missing %": [round(missing_train.get(c, 0) / n_train * 100, 2) if n_train else 0 for c in all_miss_cols],
+                "Test Missing %":  [round(missing_test.get(c, 0)  / n_test  * 100, 2) if n_test  else 0 for c in all_miss_cols],
+            }).sort_values("Train Missing %", ascending=False)
+            fig_miss_cmp = go.Figure()
+            fig_miss_cmp.add_trace(go.Bar(
+                y=df_miss_cmp["Feature"], x=df_miss_cmp["Train Missing %"],
+                name="Train", orientation="h", marker_color="#457b9d",
+            ))
+            fig_miss_cmp.add_trace(go.Bar(
+                y=df_miss_cmp["Feature"], x=df_miss_cmp["Test Missing %"],
+                name="Test", orientation="h", marker_color="#e9c46a",
+            ))
+            fig_miss_cmp.update_layout(
+                title="Missing Value Rate: Train vs Test",
+                xaxis_title="% Missing", barmode="group",
+                height=max(320, len(all_miss_cols) * 40),
+                yaxis={"autorange": "reversed"},
+                margin=dict(t=50),
+            )
+            st.plotly_chart(fig_miss_cmp, width="stretch")
+        else:
+            st.success("No missing values in either train or test.")
+
+    # Numeric stats delta table
+    col_stats = data_stats.get("col_stats", {})
+    if col_stats:
+        st.markdown("**Numeric Feature Stats — Train (pipeline only has train stats)**")
+        cmp_tbl_l, cmp_tbl_r = st.columns(2)
+        with cmp_tbl_l:
+            stat_rows = [
+                {
+                    "Feature": col,
+                    "Mean":    s["mean"],
+                    "Std":     s["std"],
+                    "Min":     s["min"],
+                    "Max":     s["max"],
+                    "Missing": s["missing"],
+                }
+                for col, s in col_stats.items()
+            ]
+            df_stats = pd.DataFrame(stat_rows)
+            st.markdown("**Train**")
+            st.dataframe(df_stats, width="stretch", hide_index=True, height=350)
+
+        with cmp_tbl_r:
+            st.markdown("**Train vs Test — Missing Count Delta**")
+            delta_rows = []
+            for col in col_stats:
+                tr_miss = missing_train.get(col, 0)
+                te_miss = missing_test.get(col, 0)
+                delta   = te_miss - tr_miss
+                if tr_miss > 0 or te_miss > 0:
+                    delta_rows.append({
+                        "Feature":        col,
+                        "Train Missing":  tr_miss,
+                        "Test Missing":   te_miss,
+                        "Delta":          delta,
+                    })
+            if delta_rows:
+                df_delta = pd.DataFrame(delta_rows).sort_values("Delta", ascending=False)
+                st.dataframe(df_delta, width="stretch", hide_index=True, height=350)
+            else:
+                st.success("No missing value discrepancies between train and test.")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Tab: Drift
@@ -225,19 +319,19 @@ with tab_drift:
                 height=max(400, top_n * 22),
             )
             fig.update_layout(yaxis={"autorange": "reversed"})
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         with col_r:
             st.markdown("**Drift Summary**")
             st.dataframe(df_feat[["Feature", "PSI", "p-value", "Severity", "Drifted"]],
-                         use_container_width=True, height=500)
+                         width="stretch", height=500)
 
         sev_counts = df_feat["Severity"].value_counts().reset_index()
         sev_counts.columns = ["Severity", "Count"]
         fig2 = px.pie(sev_counts, names="Severity", values="Count",
                       color_discrete_sequence=px.colors.sequential.RdBu,
                       title="Features by Drift Severity")
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(fig2, width="stretch")
 
     # ── Multivariate ───────────────────────────────────────────────────────────
     with sub_mv:
@@ -262,7 +356,7 @@ with tab_drift:
                 height=max(300, len(df_drivers) * 28),
             )
             fig.update_layout(yaxis={"autorange": "reversed"})
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         impact = mv_report.get("impact", {})
         if impact:
@@ -280,7 +374,7 @@ with tab_drift:
                 height=500,
             )
             fig.update_layout(yaxis={"autorange": "reversed"})
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
     # ── Concept Drift ──────────────────────────────────────────────────────────
     with sub_concept:
@@ -307,7 +401,7 @@ with tab_drift:
                 title="Concept Drift: Model trained on month 1, evaluated on each subsequent month",
                 xaxis_title="Month", yaxis_title="AU-PRC", height=400,
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
             drifted_months = concept.get("drifted_months", {})
             if drifted_months:
@@ -347,7 +441,7 @@ with tab_drift:
                                   annotation_text=f"Overall: {overall_churn:.4f}")
                 fig.update_layout(title="Monthly Churn Rate (Label Drift)",
                                   xaxis_title="Month", yaxis_title="Churn Rate", height=350)
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
 
             with cr:
                 avg_rec = target.get("avg_records_per_month", 0)
@@ -366,7 +460,7 @@ with tab_drift:
                                   annotation_text=f"Avg: {avg_rec:.0f}")
                 fig.update_layout(title="Monthly Record Volume (Volume Drift)",
                                   xaxis_title="Month", yaxis_title="Record Count", height=350)
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
 
             if flagged_label:
                 st.error(f"Label drift flagged in: {list(flagged_label.keys())}")
@@ -401,7 +495,7 @@ with tab_drift:
                 height=max(400, n_feat * 30),
                 yaxis={"autorange": "reversed"},
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
             st.caption("High variance across months signals unstable importance — a marker of concept drift.")
         else:
             st.info("Monthly feature importance data not available.")
@@ -486,7 +580,7 @@ with tab_mit:
         st.markdown("**Drifted Features — Detection & Mitigation**")
         st.dataframe(
             df_mit[["", "Feature", "Column Type", "Drift Type", "Drift Description", "Mitigation", "PSI", "Severity"]],
-            use_container_width=True,
+            width="stretch",
             height=min(600, 50 + len(df_mit) * 35),
         )
 
@@ -501,7 +595,7 @@ with tab_mit:
                 title="PSI by Feature (coloured by Drift Type)",
                 height=max(350, len(df_mit) * 24),
             )
-            st.plotly_chart(fig_psi, use_container_width=True)
+            st.plotly_chart(fig_psi, width="stretch")
 
         with col_r:
             sev_counts = df_mit["Severity"].value_counts().reset_index()
@@ -512,7 +606,7 @@ with tab_mit:
                 title="Drifted Features by Severity",
                 hole=0.4,
             )
-            st.plotly_chart(fig_sev, use_container_width=True)
+            st.plotly_chart(fig_sev, width="stretch")
 
         st.divider()
         st.subheader("Global Mitigation Strategies Applied")
@@ -575,7 +669,7 @@ with tab_pre:
             height=300, margin=dict(t=50),
             yaxis={"autorange": "reversed"},
         )
-        st.plotly_chart(fig_fun, use_container_width=True)
+        st.plotly_chart(fig_fun, width="stretch")
 
     with col_r:
         # Engineered features list
@@ -619,7 +713,7 @@ with tab_pre:
                 list(missing.items()), columns=["Column", "Missing Count"]
             ).sort_values("Missing Count", ascending=False)
             df_imp["% Missing"] = (df_imp["Missing Count"] / data_stats.get("n_train", 1) * 100).round(1)
-            st.dataframe(df_imp, use_container_width=True, hide_index=True)
+            st.dataframe(df_imp, width="stretch", hide_index=True)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Tab: Results
@@ -656,7 +750,7 @@ with tab_res:
         )
         fig_perf.add_hline(y=0.5, line_dash="dot", line_color="gray",
                            annotation_text="Random baseline (0.5)")
-        st.plotly_chart(fig_perf, use_container_width=True)
+        st.plotly_chart(fig_perf, width="stretch")
 
     with col_r:
         # Runtime breakdown
@@ -674,7 +768,7 @@ with tab_res:
             marker_colors=["#e63946", "#f4a261", "#457b9d", "#2a9d8f"],
         ))
         fig_time.update_layout(title="Runtime Breakdown (s)", height=350, margin=dict(t=50))
-        st.plotly_chart(fig_time, use_container_width=True)
+        st.plotly_chart(fig_time, width="stretch")
 
     st.divider()
     st.subheader("Pipeline Configuration")
@@ -690,4 +784,4 @@ with tab_res:
         ("Categorical encoding",     "Ordinal (cat.codes) — LightGBM native support"),
     ]
     df_cfg = pd.DataFrame(cfg_rows, columns=["Setting", "Value"])
-    st.dataframe(df_cfg, use_container_width=True, hide_index=True, height=360)
+    st.dataframe(df_cfg, width="stretch", hide_index=True, height=360)
