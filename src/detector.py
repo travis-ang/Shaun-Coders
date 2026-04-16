@@ -26,7 +26,7 @@ Sections run:
     8. Missing value drift — null-rate changes across months and train vs test
 
 Usage:
-    from detection.detector import DriftDetector
+    from detector import DriftDetector
     detector = DriftDetector(alpha=0.05)
     drift_report, temporal_report, train_month_similarity, mv_report = detector.detect(combined_sample, ignore_cols)
 """
