@@ -23,7 +23,7 @@ class HackathonReporter:
             "CustomerID":        ids,
             "probability_score": probs,
         }).to_csv(f"../{filepath}", index=False)
-        print(f"📄 Predictions saved to: {filepath}")
+        print(f"📄 Predictions saved to: ../{filepath}")
 
     def print_final_hackathon_summary(self, drift_report, time_taken, auprc_train, auprc_test,
                                        mv_report=None, mitigation_log=None):

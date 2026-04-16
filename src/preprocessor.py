@@ -135,10 +135,10 @@ class BasePreprocessor:
             ]
         binary_cols = [c for c in self.eng_params.get("binary_cols", []) if c in cols]
         if binary_cols:
-                counts = np.zeros(len(df), dtype = np.int16)
-                for c in binary_cols:
-                    counts += (df[c] == "yes").astype(np.int16)
-                df["fe_service_count"] = counts
+            counts = np.zeros(len(df), dtype=np.int16)
+            for c in binary_cols:
+                counts += (df[c] == "yes").astype(np.int16)
+            df["fe_service_count"] = counts
 
         if "month_idx" in cols:
             df["fe_month_sin"] = np.sin(2 * np.pi * df["month_idx"] / 12).astype(np.float32)
