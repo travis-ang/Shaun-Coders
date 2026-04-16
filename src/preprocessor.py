@@ -174,12 +174,19 @@ class Preprocessor(BasePreprocessor):
             n_quantiles=1000,
             random_state=42
         )
+        self.n_features_raw_pre_eng         = 0
+        self.n_features_after_engineering   = 0
+        self.n_numeric_quantile_transformed = 0
+        self.dropped_at_ingestion           = []
 
     def fit_transform(self, train_df: pd.DataFrame, test_df: pd.DataFrame):
         print("[preprocessor] Running feature engineering...")
 
         train_df = self._normalize_columns(train_df)
         test_df  = self._normalize_columns(test_df)
+
+        drop = set(self.DROP_COLS)
+        self.n_features_raw_pre_eng = len([c for c in train_df.columns if c not in drop])
 
         train_eng = self._add_features(train_df.copy(), fit=True)
         test_eng  = self._add_features(test_df.copy(), fit=False)
@@ -188,6 +195,7 @@ class Preprocessor(BasePreprocessor):
 
         # Get the standard processed data
         X_train_vals, y_train, X_test_vals = super().fit_transform(train_eng, test_eng)
+        self.n_features_after_engineering = len(self.feature_cols)
 
         # ── Quantile transformation ───────────────────────────────────────────
         num_indices = [i for i in range(X_train_vals.shape[1]) if i not in self.cat_feature_indices]
@@ -196,6 +204,7 @@ class Preprocessor(BasePreprocessor):
             print(f"[preprocessor] Quantile transforming {len(num_indices)} numeric features...")
             X_train_vals[:, num_idx] = self.quantile_transformer.fit_transform(X_train_vals[:, num_idx])
             X_test_vals[:, num_idx]  = self.quantile_transformer.transform(X_test_vals[:, num_idx])
+        self.n_numeric_quantile_transformed = len(num_indices)
 
         return X_train_vals, y_train, X_test_vals
 
@@ -212,6 +221,8 @@ class Preprocessor(BasePreprocessor):
         # Drop columns in-place specifically to avoid copying the whole frame.
         voice_col = find("voiceservice", "voice_service")
         if voice_col:
+            if fit:
+                self.dropped_at_ingestion.append(voice_col)
             df.drop(columns=[voice_col], inplace=True)
             cols_lower.pop(voice_col.lower(), None)
 

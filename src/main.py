@@ -309,7 +309,8 @@ def run_pipeline(args, seed: int):
                  mitigation_log=mitigator.mitigation_log,
                  data_stats=_data_stats,
                  preprocessor=preprocessor,
-                 t_preprocess=t_preprocess)
+                 t_preprocess=t_preprocess,
+                 n_features_final=int(X_train.shape[1]))
 
     return test_ids, test_probs, trainer.auprc_train, auprc_test
 
@@ -334,7 +335,10 @@ def _build_data_stats(loader) -> dict:
         churn_s = train[DataLoader.TARGET].astype(float)
         temp = train[[month_col]].copy()
         temp["_c"] = churn_s
-        months_ord  = sorted(train[month_col].unique().tolist())
+        months_ord  = sorted(
+            train[month_col].unique().tolist(),
+            key=lambda m: pd.to_datetime(m, format="%y-%b", errors="coerce"),
+        )
         month_churn = temp.groupby(month_col)["_c"].mean().round(4).to_dict()
         month_count = temp.groupby(month_col).size().to_dict()
 
@@ -373,17 +377,21 @@ def _build_data_stats(loader) -> dict:
     }
 
 
-def _build_preprocessing_stats(preprocessor, t_preprocess: float) -> dict:
+def _build_preprocessing_stats(preprocessor, t_preprocess: float, n_features_final: int = 0) -> dict:
     """Build preprocessing stats for the dashboard Preprocessing tab."""
     eng_feats = [c for c in (preprocessor.feature_cols or []) if c.startswith("fe_")
                  or c in {"TenureGroup", "LocationCityFreq"}]
     return {
-        "n_features_raw":               len(preprocessor.feature_cols) if preprocessor.feature_cols else 0,
-        "n_cat_features":               len(preprocessor.cat_feature_indices),
-        "t_preprocess":                 round(float(t_preprocess), 2),
-        "engineered_features":          eng_feats,
-        "encoding":                     "ordinal (cat.codes) — LightGBM native support",
-        "scaling":                      "QuantileTransformer (output=normal, n_quantiles=1000)",
+        "n_features_raw":                   preprocessor.n_features_raw_pre_eng,
+        "n_features_after_engineering":     preprocessor.n_features_after_engineering,
+        "n_features_final":                 n_features_final,
+        "n_cat_features":                   len(preprocessor.cat_feature_indices),
+        "n_numeric_quantile_transformed":   preprocessor.n_numeric_quantile_transformed,
+        "t_preprocess":                     round(float(t_preprocess), 2),
+        "engineered_features":              eng_feats,
+        "dropped_at_ingestion":             preprocessor.dropped_at_ingestion,
+        "encoding":                         "ordinal (cat.codes) — LightGBM native support",
+        "scaling":                          "QuantileTransformer (output=normal, n_quantiles=1000)",
         "imputation": {
             "numeric":      "median",
             "categorical":  "mode",
@@ -399,7 +407,7 @@ def _build_preprocessing_stats(preprocessor, t_preprocess: float) -> dict:
 def _save_report(drift_report, temporal_report, mv_report,
                  auprc_train, auprc_test, t_drift, t_mitigate,
                  mitigation_log=None, data_stats=None, preprocessor=None,
-                 t_preprocess=0.0):
+                 t_preprocess=0.0, n_features_final=0):
     """Serialise pipeline outputs to ../report.json for the dashboard."""
 
     class _Enc(json.JSONEncoder):
@@ -420,7 +428,7 @@ def _save_report(drift_report, temporal_report, mv_report,
         "mv_report":          mv_report,
         "mitigation_log":     mitigation_log or {},
         "data_stats":         data_stats or {},
-        "preprocessing_stats": _build_preprocessing_stats(preprocessor, t_preprocess)
+        "preprocessing_stats": _build_preprocessing_stats(preprocessor, t_preprocess, n_features_final)
                                 if preprocessor is not None else {},
     }
 
