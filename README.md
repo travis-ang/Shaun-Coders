@@ -77,28 +77,27 @@ An interactive Streamlit dashboard visualises the drift analysis and model perfo
 ```bash
 pip install -r requirements.txt
 python ./src/main.py --train_data_filepath <path_to_train> --test_data_filepath <path_to_test>
-streamlit run dashboard.py
+streamlit run src/dashboard.py
 ```
 
 ### Dashboard Tabs
 
 | Tab | Contents |
 |-----|----------|
-| **Drift & Mitigation** | Per-feature drift detection and mitigation strategy table, global mitigation log |
-| **Feature Drift** | PSI bar chart per feature, severity breakdown pie chart, full drift summary table |
-| **Multivariate** | CBDT AUROC, H-divergence, top drift drivers, drift impact scores (PSI × feature importance) |
-| **Concept Drift** | Monthly AU-PRC timeline — detects P(Y\|X) instability across training months |
-| **Label & Volume** | Monthly churn rate and record count with drift flags |
-| **Feature Importance** | Normalised gain heatmap across months — highlights unstable features |
+| **Data** | Dataset overview: row counts, churn rate, missing values, feature type breakdown, train vs test comparison |
+| **Drift** | Sub-tabs: Feature Drift (PSI bar chart, severity pie), Multivariate (CBDT AUROC, H-divergence, impact scores), Concept Drift (monthly AU-PRC timeline), Label & Volume (churn rate / record count drift flags), Feature Importance (normalised gain heatmap across months) |
+| **Mitigation** | Per-feature drift type, description, and mitigation strategy; global mitigation strategies applied |
+| **Preprocessing** | Feature count funnel, engineered/dropped features, imputation strategy, encoding, and scaling details |
+| **Results** | Train vs test AU-PRC, generalisation gap, total runtime, pipeline configuration table |
 
 ---
 
 ## Project Structure
 
 ```
-├── dashboard.py         # Streamlit dashboard
 ├── requirements.txt     # Python dependencies
 src/
+├── dashboard.py         # Streamlit dashboard
 ├── main.py              # Pipeline entry point
 ├── data_loader.py       # Data loading and train/test splitting
 ├── detector.py          # Univariate + multivariate drift detection
